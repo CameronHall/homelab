@@ -61,6 +61,49 @@ Expected end state:
 - `state = secrets_delivered`
 - `secrets_retrieved_at` populated
 
+## Wi-Fi driver for the MediaTek MT7902
+
+`orion-01` has an MT7902. Linux supports it from 7.1 on; Ubuntu 24.04 and 26.04 are still on
+7.0. The last step of `bootstrap.sh` therefore runs `/usr/local/sbin/install-mt7902-wifi.sh`,
+which installs the HWE kernel and the [morrownr/mt76](https://github.com/morrownr/mt76) driver
+through DKMS. It does nothing on machines without the card. If it fails, the node still joins
+the cluster; the reason is in `/var/log/bootstrap/bootstrap.log`.
+
+The script also stops systemd-networkd from configuring Wi-Fi interfaces, because the card is
+reserved for the UniFi hotspot gateway.
+
+After the node's final reboot, this should list an interface:
+
+```bash
+ls -d /sys/class/net/*/wireless
+```
+
+### Secure Boot
+
+With Secure Boot on (`mokutil --sb-state`), the kernel refuses the driver until its signing key
+is enrolled. That can't be automated: it needs a screen and keyboard on the node, once per
+installation.
+
+1. Queue the key and choose a one-time password:
+
+```bash
+sudo mokutil --import /var/lib/shim-signed/mok/MOK.der
+```
+
+2. Reboot. On the blue *MOK management* screen, press a key within about 10 seconds, then choose
+   *Enroll MOK*, *Continue*, *Yes*, and type the password.
+
+### Maintenance
+
+- **Retry, or install on an existing node:** copy
+  `nocloud-bootstrap/app/templates/install-mt7902-wifi.sh` to the node, run it with `sudo bash`,
+  and reboot.
+- **Kernel updates:** DKMS rebuilds the driver, but that can fail. Check `dkms status` if the
+  interface disappears.
+- **Driver updates:** change `MT76_COMMIT` in the script. Read what changed first: it is kernel code.
+- **Removal:** once Ubuntu's HWE kernel is 7.1 or later, run the script again. It removes the
+  extra driver so that the kernel's own one is used.
+
 ## Cleanup
 
 1. Remove unused or expired records:
