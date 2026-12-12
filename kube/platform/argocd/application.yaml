@@ -10,7 +10,7 @@ spec:
   source:
     repoURL: https://argoproj.github.io/argo-helm
     chart: argo-cd
-    targetRevision: 7.9.1
+    targetRevision: 10.20.9
     helm:
       releaseName: argocd
       valuesObject:
@@ -62,6 +62,8 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      # The ApplicationSet CRD is too large for client-side apply (Argo CD >= 3.3)
+      - ServerSideApply=true
     retry:
       limit: 10
       backoff:

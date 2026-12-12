@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     secret_api_url: str = Field(alias="SECRET_API_URL")
     cluster_bootstrap_api_url: str = Field(alias="CLUSTER_BOOTSTRAP_API_URL")
     microk8s_cluster_name: str = Field(default="homelab", alias="MICROK8S_CLUSTER_NAME")
-    argocd_chart_version: str = Field(default="7.*", alias="ARGOCD_CHART_VERSION")
+    argocd_chart_version: str = Field(default="10.*", alias="ARGOCD_CHART_VERSION")
     homelab_repo_url: str = Field(
         default="https://github.com/CameronHall/homelab",
         alias="HOMELAB_REPO_URL",
