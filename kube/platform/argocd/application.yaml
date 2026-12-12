@@ -29,6 +29,11 @@ spec:
           replicas: 1
         controller:
           replicas: 1
+        dex:
+          # argocd-dex doesn't notice when its dex child process exits, so without
+          # a probe the pod stays Running with a zombie and SSO stays down.
+          livenessProbe:
+            enabled: true
         redis:
           enabled: true
         redis-ha:
