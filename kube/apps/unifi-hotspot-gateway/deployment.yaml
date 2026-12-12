@@ -1,0 +1,109 @@
+# Phone hotspot as a UniFi backup WAN: https://github.com/CameronHall/unifi-hotspot-gateway
+#
+# Runs on the node with a spare Wi-Fi card and a wired link to the UniFi LAN. The pod stays
+# Pending until that node is labelled:
+#   kubectl label node <node> homelab/hotspot-wifi=true
+# Web UI: http://<node LAN IP>:8088 (the first visit sets the password, from the LAN only)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: unifi-hotspot-gateway
+  labels:
+    # hostNetwork and the privileged init container need this
+    pod-security.kubernetes.io/enforce: privileged
+---
+# Hotspot passwords, web password hash and UniFi adoption state
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: unifi-hotspot-gateway
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unifi-hotspot-gateway
+  namespace: unifi-hotspot-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: unifi-hotspot-gateway
+  template:
+    metadata:
+      labels:
+        app: unifi-hotspot-gateway
+    spec:
+      nodeSelector:
+        homelab/hotspot-wifi: "true"
+      # GRE terminates on the node's LAN address and the Wi-Fi card lives in its namespace
+      hostNetwork: true
+      # The node's resolver, so the LAN name `unifi` works
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      # Leaves the hotspot and removes its tunnel, routes and firewall rules
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # Loads ip_gre and sets two sysctls, so the main container can stay unprivileged
+        - name: host-setup
+          image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
+          args: [host-setup]
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+            - name: modules
+              mountPath: /lib/modules
+              readOnly: true
+      containers:
+        - name: gateway
+          image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
+          # Interfaces are auto-detected; set UHG_LAN / UHG_WIFI on both containers to override
+          ports:
+            - name: http
+              containerPort: 8088
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN, NET_RAW, NET_BIND_SERVICE]
+            seccompProfile:
+              type: RuntimeDefault
+          startupProbe:
+            httpGet:
+              path: /favicon.svg
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /favicon.svg
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: modules
+          hostPath:
+            path: /lib/modules
+            type: Directory
