@@ -56,6 +56,8 @@ spec:
                     redirectURI: https://argocd.seagull-monster.ts.net/api/dex/callback
           rbac:
             policy.default: role:readonly
+            # Google SSO tokens carry no groups, so match policy.csv on email too.
+            scopes: "[groups, email]"
             policy.csv: |
               g, me@chall.id.au, role:admin
   destination:
