@@ -284,6 +284,15 @@ autoinstall:
             apt-get -y dist-upgrade
           }
 
+          # Optional hardware: a failure must not keep the node out of the cluster.
+          install_wifi_driver() {
+            log "checking for Wi-Fi hardware that needs a driver"
+            if /usr/local/sbin/install-mt7902-wifi.sh >> "${LOG_FILE}" 2>&1; then
+              return 0
+            fi
+            log "WARNING: Wi-Fi driver install failed; continuing. Retry with install-mt7902-wifi.sh"
+          }
+
           install_k8s() {
             usermod -aG microk8s ubuntu
             microk8s status --wait-ready
@@ -474,6 +483,7 @@ autoinstall:
               seed_eso_credentials
               install_argocd
             fi
+            install_wifi_driver
             touch "${SENTINEL}"
             chmod 0600 "${SENTINEL}"
             log "bootstrap complete. Restarting..."
@@ -481,6 +491,12 @@ autoinstall:
           }
 
           main
+{% set wifi_driver_script %}{% include "install-mt7902-wifi.sh" %}{% endset %}
+      - path: /usr/local/sbin/install-mt7902-wifi.sh
+        owner: root:root
+        permissions: "0755"
+        content: |
+          {{ wifi_driver_script | indent(10) }}
       - path: /etc/systemd/system/bootstrap.service
         owner: root:root
         permissions: "0644"

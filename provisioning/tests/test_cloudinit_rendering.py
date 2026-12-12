@@ -129,6 +129,29 @@ def test_bootstrap_script_survives_yaml_block_scalar_parsing(monkeypatch):
     assert "install_argocd" in bootstrap_sh.split("main()")[1] or "install_argocd" in bootstrap_sh
 
 
+def test_wifi_driver_script_is_embedded_unchanged_and_runs_before_the_final_reboot(monkeypatch):
+    import subprocess
+
+    import yaml
+
+    service = _make_cloudinit_service(monkeypatch)
+    doc = yaml.safe_load(service.render_user_data(_make_record()))
+    files = {entry["path"]: entry for entry in doc["autoinstall"]["user-data"]["write_files"]}
+
+    # Going through Jinja and a YAML block scalar must not alter the script.
+    source = (service.settings.templates_dir / "install-mt7902-wifi.sh").read_text()
+    script = files["/usr/local/sbin/install-mt7902-wifi.sh"]
+    assert script["content"] == source
+    assert script["permissions"] == "0755"
+
+    bootstrap = files["/usr/local/bin/bootstrap.sh"]["content"]
+    main = bootstrap.split("main() {")[1]
+    assert main.index("configure_cluster") < main.index("install_wifi_driver") < main.index("reboot")
+
+    for content in (source, bootstrap):
+        subprocess.run(["bash", "-n"], input=content, text=True, check=True)
+
+
 def test_logging_redacts_sensitive_fields():
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
