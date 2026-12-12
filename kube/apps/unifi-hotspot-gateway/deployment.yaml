@@ -64,6 +64,37 @@ spec:
             - name: modules
               mountPath: /lib/modules
               readOnly: true
+        # UniFi identifies devices by MAC. By default the gateway reports the node's own, and the
+        # node then shows up as the U5G Max. Changing this drops the adoption: forget the U5G Max
+        # in UniFi Network first, then adopt the new one.
+        - name: device-mac
+          image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
+          env:
+            - name: DEVICE_MAC
+              value: "02:e1:43:e0:0f:35"  # made up, locally administered
+          args:
+            - python3
+            - -c
+            - |
+              import json, os
+              from uhg.config import CONFIG_PATH, State, _atomic_write
+              mac = os.environ["DEVICE_MAC"]
+              # Not Config.load(): saving its defaults would turn off interface detection
+              cfg = json.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else {}
+              if cfg.get("device_mac") != mac:
+                  State().reset_adoption()
+                  cfg["device_mac"] = mac
+                  _atomic_write(CONFIG_PATH, json.dumps(cfg, indent=2), mode=0o600)
+                  print("device MAC set to", mac, "- adopt the gateway again in UniFi Network")
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: data
+              mountPath: /data
       containers:
         - name: gateway
           image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
