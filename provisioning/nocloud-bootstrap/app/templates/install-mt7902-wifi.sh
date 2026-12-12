@@ -32,6 +32,14 @@ fi
 install -d /etc/systemd/network
 printf '[Match]\nType=wlan\n\n[Link]\nUnmanaged=yes\n' > /etc/systemd/network/05-unmanaged-wifi.network
 
+# Joining a hotspot gives the node another IP address. microk8s would reissue its certificates and
+# restart every pod, the gateway included, and Calico could pick that address for the pod network.
+if command -v microk8s >/dev/null; then
+  touch /var/snap/microk8s/current/var/lock/no-cert-reissue
+  microk8s kubectl -n kube-system set env daemonset/calico-node -c calico-node \
+    IP_AUTODETECTION_METHOD=kubernetes-internal-ip || echo "WARNING: could not configure Calico"
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 hwe="generic-hwe-$(. /etc/os-release && echo "${VERSION_ID}")"
 apt-get -o DPkg::Lock::Timeout=600 update -q

@@ -69,8 +69,12 @@ which installs the HWE kernel and the [morrownr/mt76](https://github.com/morrown
 through DKMS. It does nothing on machines without the card. If it fails, the node still joins
 the cluster; the reason is in `/var/log/bootstrap/bootstrap.log`.
 
-The script also stops systemd-networkd from configuring Wi-Fi interfaces, because the card is
-reserved for the UniFi hotspot gateway.
+The card is reserved for the UniFi hotspot gateway, so the script also prepares the node for it:
+
+- systemd-networkd leaves Wi-Fi interfaces alone.
+- microk8s no longer reissues its certificates when the node's addresses change. Otherwise every
+  failover would restart all pods, the gateway included.
+- Calico uses the node's Kubernetes address instead of the first one it finds.
 
 After the node's final reboot, this should list an interface:
 
@@ -92,6 +96,21 @@ sudo mokutil --import /var/lib/shim-signed/mok/MOK.der
 
 2. Reboot. On the blue *MOK management* screen, press a key within about 10 seconds, then choose
    *Enroll MOK*, *Continue*, *Yes*, and type the password.
+
+### If the node's LAN address changes
+
+Reserve the address in UniFi to avoid this. If it changes anyway, let microk8s reissue its
+certificate once. This restarts all pods:
+
+```bash
+sudo rm /var/snap/microk8s/current/var/lock/no-cert-reissue
+```
+
+After about a minute, turn it off again:
+
+```bash
+sudo touch /var/snap/microk8s/current/var/lock/no-cert-reissue
+```
 
 ### Maintenance
 
