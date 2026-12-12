@@ -53,7 +53,7 @@ def _make_cloudinit_service(monkeypatch, **env_overrides):
         "UBUNTU_PRO_TOKEN": "pro-token",
         "HOMELAB_REPO_URL": "https://github.com/CameronHall/homelab",
         "HOMELAB_REPO_REVISION": "master",
-        "ARGOCD_CHART_VERSION": "7.*",
+        "ARGOCD_CHART_VERSION": "10.*",
     }
     for key, val in {**defaults, **env_overrides}.items():
         monkeypatch.setenv(key, val)
