@@ -1,0 +1,155 @@
+# Home Assistant: https://www.home-assistant.io
+#
+# Web UI: https://home-assistant.seagull-monster.ts.net, or http://<node LAN IP>:8123 from the LAN
+# The first visit creates the owner account. Everything else is configured in the UI and kept in
+# the `config` volume, not in git.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: home-assistant
+  labels:
+    # hostNetwork needs this
+    pod-security.kubernetes.io/enforce: privileged
+---
+# Configuration, accounts, history database and Home Assistant's own backups
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: config
+  namespace: home-assistant
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: home-assistant
+  namespace: home-assistant
+spec:
+  replicas: 1
+  # Two instances must never share the database
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: home-assistant
+  template:
+    metadata:
+      labels:
+        app: home-assistant
+    spec:
+      # Device discovery (mDNS, SSDP, DHCP) only works from the LAN itself
+      hostNetwork: true
+      # The node's resolver, so LAN names work
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      # The image allows itself this long to flush the database
+      terminationGracePeriodSeconds: 240
+      initContainers:
+        # Home Assistant answers 400 to proxied requests until it trusts the proxy, here the
+        # Tailscale ingress on the pod network. An `http:` block in configuration.yaml doesn't do:
+        # it is deprecated, and reverted after 5 minutes unless confirmed in the UI. So this writes
+        # the settings store, in its oldest format, which Home Assistant upgrades on first start.
+        # Afterwards they are managed under Settings > System > Network.
+        - name: trust-ingress
+          image: ghcr.io/home-assistant/home-assistant:2026.12.2
+          command:
+            - sh
+            - -ec
+            - |
+              [ ! -e /config/.storage/http ] || exit 0
+              mkdir -p /config/.storage
+              cat > /config/.storage/http <<'JSON'
+              {
+                "version": 1,
+                "key": "http",
+                "data": {
+                  "use_x_forwarded_for": true,
+                  "trusted_proxies": ["10.1.0.0/16"]
+                }
+              }
+              JSON
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      containers:
+        - name: home-assistant
+          image: ghcr.io/home-assistant/home-assistant:2026.12.2
+          ports:
+            - name: http
+              containerPort: 8123
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          # Up to 10 minutes: the first start and upgrades install packages
+          startupProbe:
+            httpGet:
+              path: /manifest.json
+              port: http
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /manifest.json
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /manifest.json
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: home-assistant
+  namespace: home-assistant
+spec:
+  selector:
+    app: home-assistant
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: home-assistant
+  namespace: home-assistant
+spec:
+  ingressClassName: tailscale
+  defaultBackend:
+    service:
+      name: home-assistant
+      port:
+        name: http
+  tls:
+    - hosts:
+        - home-assistant
