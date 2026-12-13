@@ -162,11 +162,17 @@ metadata:
     tailscale.com/http-redirect: "true"
 spec:
   ingressClassName: tailscale
-  defaultBackend:
-    service:
-      name: home-assistant
-      port:
-        name: http
+  rules:
+    - host: home-assistant.seagull-monster.ts.net
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: home-assistant
+                port:
+                  name: http
   tls:
     - hosts:
-        - home-assistant
+        - home-assistant.seagull-monster.ts.net
