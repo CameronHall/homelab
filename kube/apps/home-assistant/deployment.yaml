@@ -158,6 +158,8 @@ kind: Ingress
 metadata:
   name: home-assistant
   namespace: home-assistant
+  annotations:
+    tailscale.com/http-redirect: "true"
 spec:
   ingressClassName: tailscale
   defaultBackend:
