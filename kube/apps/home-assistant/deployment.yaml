@@ -87,8 +87,15 @@ spec:
           ports:
             - name: http
               containerPort: 8123
+          # All for Bluetooth, through the node's BlueZ (needs the `bluez` package there). Ubuntu's
+          # D-Bus refuses clients with the default AppArmor profile. Access to the system bus as
+          # root amounts to root on the node.
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              add: [NET_ADMIN, NET_RAW]
+            appArmorProfile:
+              type: Unconfined
             seccompProfile:
               type: RuntimeDefault
           # Up to 10 minutes: the first start and upgrades install packages
@@ -96,6 +103,7 @@ spec:
             httpGet:
               path: /manifest.json
               port: http
+            initialDelaySeconds: 10
             periodSeconds: 5
             failureThreshold: 120
           readinessProbe:
@@ -120,10 +128,17 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /config
+            - name: dbus
+              mountPath: /run/dbus
+              readOnly: true
       volumes:
         - name: config
           persistentVolumeClaim:
             claimName: config
+        - name: dbus
+          hostPath:
+            path: /run/dbus
+            type: Directory
 ---
 apiVersion: v1
 kind: Service
