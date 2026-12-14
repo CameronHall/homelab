@@ -10,6 +10,9 @@ metadata:
   labels:
     # hostNetwork needs this
     pod-security.kubernetes.io/enforce: privileged
+  annotations:
+    # Deleting the namespace would delete the `config` volume with it
+    argocd.argoproj.io/sync-options: Prune=false
 ---
 # Configuration, accounts, history database and Home Assistant's own backups
 apiVersion: v1
@@ -17,6 +20,9 @@ kind: PersistentVolumeClaim
 metadata:
   name: config
   namespace: home-assistant
+  annotations:
+    # The storage class deletes the data along with the claim, so Argo CD must never prune it
+    argocd.argoproj.io/sync-options: Prune=false
 spec:
   accessModes: [ReadWriteOnce]
   resources:
