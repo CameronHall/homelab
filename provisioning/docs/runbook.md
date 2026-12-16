@@ -142,6 +142,11 @@ Going straight from v3.29 to v3.33 is not supported:
 from the two releases before it, [v3.32](https://docs.tigera.io/calico/3.32/operations/upgrading/kubernetes-upgrade)
 from v3.15 or later. Don't stay on v3.32.4: it isn't tested with Kubernetes 1.37.
 
+The upgrade and both ways back were rehearsed on 2026-12-16 in a local one-node `kind` cluster with
+Kubernetes 1.37.0 and MicroK8s's paths. Each step took about 15 seconds, and no request or open
+connection between running pods failed. It didn't cover the node's own kernel and snap, Tailscale,
+or amd64.
+
 ### Before the upgrade
 
 Each step restarts `calico-node`. Running pods normally keep their connections, as they do when
@@ -227,12 +232,17 @@ kubectl -n kube-system get daemonset calico-node -o yaml | grep -A1 'name: IP_AU
 2. A new pod gets an address, DNS, other pods and the internet, and network policies still apply:
 
 ```bash
-kubectl run calico-test --rm -i --restart=Never --image=busybox:1.37 -- sh -c '
-  nslookup kubernetes.default.svc.cluster.local && echo "dns ok"
+kubectl run calico-test --restart=Never --image=busybox:1.37 -- sh -c '
+  nslookup kubernetes.default.svc.cluster.local >/dev/null && echo "dns ok"
   wget -qO- -T 5 http://whoami.homelab.svc.cluster.local >/dev/null && echo "pods ok"
   wget -qO- -T 5 http://example.com >/dev/null && echo "internet ok"
   nc -w 5 argocd-redis.argocd.svc.cluster.local 6379 </dev/null && echo "POLICY NOT APPLIED" || echo "policy ok"'
+kubectl wait pod/calico-test --for=jsonpath='{.status.phase}'=Succeeded --timeout=2m
+kubectl logs calico-test
+kubectl delete pod calico-test
 ```
+
+   All four lines should end in `ok`.
 
 3. Existing pods still work: nothing is restarting, the Argo CD applications are healthy, and Home
    Assistant opens through Tailscale.
@@ -243,7 +253,11 @@ kubectl -n argocd get applications
 kubectl -n kube-system logs daemonset/calico-node -c calico-node | grep -E 'ERROR|FATAL|PANIC'
 ```
 
-4. The token refresh job still works. This restarts `calico-node` once more:
+   In v3.33.1, `calico-kube-controllers` logs `mkdir /status: permission denied`. That is harmless:
+   its health checks no longer use that file.
+
+4. The token refresh job still works. This restarts `calico-node` once more. The job downloads its
+   image from Docker Hub every time, so a timeout here can also mean a problem with DNS or Docker Hub:
 
 ```bash
 kubectl -n kube-system create job calico-token-test --from=cronjob/calico-cni-token-refresh
@@ -275,8 +289,9 @@ needs it, later versions don't.
 ### Is the token refresh job still needed?
 
 Probably not. `calico-node` itself renews the CNI plugin's token 6 to 12 hours after it starts, in
-v3.29.3 and in v3.33.1, and MicroK8s restarts it after a snap refresh. But the job restarts it every
-12 hours, so this has not been seen to work here for longer than that. To check, run this shortly
+v3.29.3 and in v3.33.1, and MicroK8s restarts it after a snap refresh. In the rehearsal, v3.33.1
+did renew it without a restart, with the interval shortened to a minute. But the job restarts it every
+12 hours, so it hasn't been seen to work on the node itself. To check, run this shortly
 before 00:00 or 12:00 UTC, when `calico-node` has been up for nearly 12 hours:
 
 ```bash
