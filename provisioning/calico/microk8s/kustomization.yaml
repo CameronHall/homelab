@@ -1,0 +1,8 @@
+# What MicroK8s changes in Calico's own manifest, plus this homelab's IP autodetection. Compared with
+# upgrade-scripts/000-switch-to-calico/resources/calico.yaml in the snap, which is still v3.29.3.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - path: config.yaml
+  - path: calico-node.yaml
+  - path: kube-controllers.yaml
