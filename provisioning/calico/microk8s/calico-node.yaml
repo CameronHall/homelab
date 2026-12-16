@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: calico-node
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      initContainers:
+        # Only the eBPF data plane needs this. Don't patch the other init containers here: that would
+        # move them to the front, and they have to run in upstream's order.
+        - name: ebpf-bootstrap
+          $patch: delete
+      containers:
+        - name: calico-node
+          env:
+            # The default picks the first address it finds, which can be the hotspot's. Keep the same
+            # value in nocloud-bootstrap/app/templates/install-mt7902-wifi.sh.
+            - name: IP_AUTODETECTION_METHOD
+              value: kubernetes-internal-ip
+            - name: CALICO_IPV4POOL_CIDR
+              value: 10.1.0.0/16
+            - name: CALICO_IPV4POOL_VXLAN
+              value: Always
+            - name: CALICO_IPV4POOL_IPIP
+              $patch: delete
+            - name: FELIX_FEATUREDETECTOVERRIDE
+              value: ChecksumOffloadBroken=true
+          volumeMounts:
+            - mountPath: /sys/fs/bpf
+              $patch: delete
+      volumes:
+        - name: var-run-calico
+          hostPath:
+            path: /var/snap/microk8s/current/var/run/calico
+        - name: var-lib-calico
+          hostPath:
+            path: /var/snap/microk8s/current/var/lib/calico
+        - name: cni-bin-dir
+          hostPath:
+            path: /var/snap/microk8s/current/opt/cni/bin
+        - name: cni-net-dir
+          hostPath:
+            path: /var/snap/microk8s/current/args/cni-network
+        - name: cni-log-dir
+          hostPath:
+            path: /var/snap/microk8s/common/var/log/calico/cni
+        - name: host-local-net-dir
+          hostPath:
+            path: /var/snap/microk8s/current/var/lib/cni/networks
+        - name: policysync
+          hostPath:
+            path: /var/snap/microk8s/current/var/run/nodeagent
+        - name: bpffs
+          $patch: delete
+        - name: nodeproc
+          $patch: delete

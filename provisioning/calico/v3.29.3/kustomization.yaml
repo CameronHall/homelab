@@ -1,0 +1,21 @@
+# For going back: what MicroK8s installs itself, with this homelab's IP autodetection.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # The commit that added v3.29.3. MicroK8s 1.36 still has the same file.
+  - https://raw.githubusercontent.com/canonical/microk8s/102a1c5383cc635dbc4662ee00f8651c1b9520bd/upgrade-scripts/000-switch-to-calico/resources/calico.yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: calico-node
+        namespace: kube-system
+      spec:
+        template:
+          spec:
+            containers:
+              - name: calico-node
+                env:
+                  - name: IP_AUTODETECTION_METHOD
+                    value: kubernetes-internal-ip

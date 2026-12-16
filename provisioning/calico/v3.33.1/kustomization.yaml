@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Tag v3.33.1
+  - https://raw.githubusercontent.com/projectcalico/calico/d95e175f6be5a0e8ed29645ac8faedf08bd800e7/manifests/calico.yaml
+components:
+  - ../microk8s
+patches:
+  # The path that the CNI config gives for its kubeconfig, and the probes without BIRD, which
+  # doesn't run with the vxlan backend
+  - target:
+      kind: DaemonSet
+      name: calico-node
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/2/name
+        value: install-cni
+      - op: add
+        path: /spec/template/spec/initContainers/2/env/-
+        value:
+          name: CNI_NET_DIR
+          value: /var/snap/microk8s/current/args/cni-network
+      - op: replace
+        path: /spec/template/spec/containers/0/livenessProbe/exec/command
+        value: [calico, component, node, health, --felix-live]
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe/exec/command
+        value: [calico, component, node, health, --felix-ready]

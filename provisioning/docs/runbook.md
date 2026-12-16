@@ -123,6 +123,176 @@ sudo touch /var/snap/microk8s/current/var/lock/no-cert-reissue
 - **Removal:** once Ubuntu's HWE kernel is 7.1 or later, run the script again. It removes the
   extra driver so that the kernel's own one is used.
 
+## Calico
+
+MicroK8s installs Calico once and never upgrades it. The versions that this homelab runs are in
+`provisioning/calico`: each directory is Calico's own manifest, pinned to a commit, plus the changes
+in `microk8s/` (the snap's paths, VXLAN without BIRD, and the node's Kubernetes address instead of
+the first one found). They are outside `kube/platform` on purpose. Argo CD would apply them on
+merge, and it needs the pod network itself.
+
+| Directory | Use | Tested by Calico with Kubernetes |
+| --- | --- | --- |
+| `v3.33.1` | target | 1.35, 1.36, 1.37 |
+| `v3.32.4` | step on the way | 1.34, 1.35, 1.36 |
+| `v3.29.3` | what MicroK8s installs; for going back | |
+
+Going straight from v3.29 to v3.33 is not supported:
+[v3.33](https://docs.tigera.io/calico/latest/operations/upgrading/kubernetes-upgrade) takes upgrades
+from the two releases before it, [v3.32](https://docs.tigera.io/calico/3.32/operations/upgrading/kubernetes-upgrade)
+from v3.15 or later. Don't stay on v3.32.4: it isn't tested with Kubernetes 1.37.
+
+### Before the upgrade
+
+Each step restarts `calico-node`. Running pods normally keep their connections, as they do when
+`calico-cni-token-refresh` restarts it twice a day, but no pod can start or stop until it is back.
+If something goes wrong, every pod on the node loses its network. Home Assistant and the hotspot
+gateway use the host's network, but are still reached through Tailscale pods.
+
+Stay clear of 00:00 and 12:00 UTC, when that CronJob runs. `kubectl` talks to the node directly, so
+it keeps working without the pod network.
+
+1. Everything should be healthy, and these should list no policies:
+
+```bash
+kubectl get nodes,pods -A
+kubectl get adminnetworkpolicies.policy.networking.k8s.io
+```
+
+2. Render all three versions, so that going back doesn't depend on GitHub:
+
+```bash
+cd provisioning/calico
+mkdir -p rendered
+for v in v3.29.3 v3.32.4 v3.33.1; do kubectl kustomize $v > rendered/$v.yaml; done
+```
+
+3. Save Calico's own data:
+
+```bash
+for r in $(kubectl get crd -o name | grep crd.projectcalico.org | cut -d/ -f2); do
+  echo "---"; kubectl get "$r" -A -o yaml
+done > rendered/calico-data.yaml
+```
+
+4. On the node, back up the cluster's database and fetch the images. Neither interrupts anything:
+
+```bash
+cd ~ && sudo microk8s dbctl backup -o before-calico
+for i in node:v3.32.4 cni:v3.32.4 kube-controllers:v3.32.4 \
+  node:v3.33.1 calico:v3.33.1 third-party-cni-plugins:v3.33.1; do
+  sudo microk8s ctr image pull "quay.io/calico/$i"
+done
+```
+
+### Upgrade
+
+1. Look at the changes, then apply v3.32.4:
+
+```bash
+kubectl diff -f rendered/v3.32.4.yaml | less
+kubectl apply -f rendered/v3.32.4.yaml
+kubectl -n kube-system rollout status daemonset/calico-node --timeout=5m
+kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=5m
+```
+
+2. Go through [Verify](#verify). Only continue if all of it passes.
+3. Do the same with `rendered/v3.33.1.yaml`, and verify again.
+4. Replace MicroK8s's own copy of the manifest. MicroK8s applies that file again if its `cni-loaded`
+   lock file is missing, which would put v3.29.3 back. Copy `rendered/v3.33.1.yaml` to the node, then
+   run there:
+
+```bash
+sudo cp v3.33.1.yaml /var/snap/microk8s/current/args/cni-network/cni.yaml
+ls /var/snap/microk8s/current/var/lock/cni-loaded
+```
+
+Use plain `kubectl apply`, not `--server-side` as in Calico's guide. The existing objects were made
+with plain apply, as MicroK8s does, so that is what removes the old fields cleanly. Calico's CRDs
+are small enough for it.
+
+### Verify
+
+1. The version, and the node's address, which should be its LAN address:
+
+```bash
+kubectl get clusterinformations.crd.projectcalico.org default -o jsonpath='{.spec.calicoVersion}{"\n"}'
+kubectl get nodes -o jsonpath='{.items[*].metadata.annotations.projectcalico\.org/IPv4Address}{"\n"}'
+kubectl -n kube-system get daemonset calico-node -o yaml | grep -A1 'name: IP_AUTODETECTION_METHOD'
+```
+
+   `calico-node` should use `kubernetes-internal-ip`. The init containers may still show
+   `interface=enp2s0` from an earlier `kubectl set env`; they ignore it.
+
+2. A new pod gets an address, DNS, other pods and the internet, and network policies still apply:
+
+```bash
+kubectl run calico-test --rm -i --restart=Never --image=busybox:1.37 -- sh -c '
+  nslookup kubernetes.default.svc.cluster.local && echo "dns ok"
+  wget -qO- -T 5 http://whoami.homelab.svc.cluster.local >/dev/null && echo "pods ok"
+  wget -qO- -T 5 http://example.com >/dev/null && echo "internet ok"
+  nc -w 5 argocd-redis.argocd.svc.cluster.local 6379 </dev/null && echo "POLICY NOT APPLIED" || echo "policy ok"'
+```
+
+3. Existing pods still work: nothing is restarting, the Argo CD applications are healthy, and Home
+   Assistant opens through Tailscale.
+
+```bash
+kubectl get pods -A
+kubectl -n argocd get applications
+kubectl -n kube-system logs daemonset/calico-node -c calico-node | grep -E 'ERROR|FATAL|PANIC'
+```
+
+4. The token refresh job still works. This restarts `calico-node` once more:
+
+```bash
+kubectl -n kube-system create job calico-token-test --from=cronjob/calico-cni-token-refresh
+kubectl -n kube-system wait job/calico-token-test --for=condition=complete --timeout=2m
+kubectl -n kube-system rollout status daemonset/calico-node --timeout=5m
+kubectl -n kube-system delete job calico-token-test
+```
+
+### Go back
+
+Go back if `calico-node` isn't ready after 5 minutes, or a check fails and the logs don't show an
+easy fix. Calico doesn't document downgrades, so this is a best effort. From v3.33.1, try v3.32.4
+first if that one passed its checks. Otherwise go to v3.29.3:
+
+```bash
+kubectl apply -f rendered/v3.29.3.yaml
+kubectl -n kube-system rollout status daemonset/calico-node --timeout=5m
+kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=5m
+```
+
+Then verify as above, and put the same version in MicroK8s's `cni.yaml` if you had replaced it. The
+CRDs that v3.32 added stay behind and do no harm. If pods still have no network, reboot the node.
+Restoring the database backup with `microk8s dbctl restore` is the last resort: it also undoes
+every other change since.
+
+For this to work, leave the `adminnetworkpolicies.policy.networking.k8s.io` CRD in place. v3.29.3
+needs it, later versions don't.
+
+### Is the token refresh job still needed?
+
+Probably not. `calico-node` itself renews the CNI plugin's token 6 to 12 hours after it starts, in
+v3.29.3 and in v3.33.1, and MicroK8s restarts it after a snap refresh. But the job restarts it every
+12 hours, so this has not been seen to work here for longer than that. To check, run this shortly
+before 00:00 or 12:00 UTC, when `calico-node` has been up for nearly 12 hours:
+
+```bash
+kubectl -n kube-system logs daemonset/calico-node -c calico-node | grep 'Wrote updated CNI kubeconfig'
+```
+
+The first line is from the start. A second one, hours later, means that the renewal works, and
+`kube/platform/calico/cni-token-refresh.yaml` can be deleted.
+
+### Later versions
+
+Add a directory like `v3.33.1` with the new commit, and check which releases its upgrade guide
+accepts. Compare the init containers and probes with upstream's: their order and commands change
+between releases. A node that is installed from scratch starts with MicroK8s's version and needs
+the same upgrade.
+
 ## Cleanup
 
 1. Remove unused or expired records:
