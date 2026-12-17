@@ -1,0 +1,29 @@
+# Step between v3.29.3 and v3.33.1: v3.33 only supports upgrades from v3.31 and v3.32.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Tag v3.32.4
+  - https://raw.githubusercontent.com/projectcalico/calico/edf78704a2c852da907d38bca19de94e5b69893a/manifests/calico.yaml
+components:
+  - ../microk8s
+patches:
+  # The path that the CNI config gives for its kubeconfig, and the probes without BIRD, which
+  # doesn't run with the vxlan backend
+  - target:
+      kind: DaemonSet
+      name: calico-node
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: install-cni
+      - op: add
+        path: /spec/template/spec/initContainers/1/env/-
+        value:
+          name: CNI_NET_DIR
+          value: /var/snap/microk8s/current/args/cni-network
+      - op: replace
+        path: /spec/template/spec/containers/0/livenessProbe/exec/command
+        value: [/bin/calico-node, -felix-live]
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe/exec/command
+        value: [/bin/calico-node, -felix-ready]
