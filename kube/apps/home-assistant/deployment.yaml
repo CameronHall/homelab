@@ -3,6 +3,18 @@
 # Web UI: https://home-assistant.seagull-monster.ts.net, or http://<node LAN IP>:8123 from the LAN
 # The first visit creates the owner account. Everything else is configured in the UI and kept in
 # the `config` volume, not in git.
+#
+# MCP server, for Claude and ChatGPT: https://www.home-assistant.io/integrations/mcp_server/
+# URL: https://home-assistant.seagull-monster.ts.net/api/mcp, on the internet through Tailscale
+# Funnel. Only the MCP server and the OAuth endpoints are reachable from there: the login page and
+# the rest of the UI stay on the tailnet (see gateway.yaml). So connect an AI app from a tailnet
+# device. Sign-in is Home Assistant's own OAuth, so no token is stored anywhere. It needs, in the
+# UI:
+# - the Model Context Protocol integration (Settings > Devices & services)
+# - Settings > System > Network > Home Assistant URL set to the URL above, or the OAuth metadata
+#   holds relative paths that clients can't follow
+# - a login attempts threshold, so that guessed tokens get an address banned: the default never
+#   bans anyone
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -166,6 +178,13 @@ metadata:
   namespace: home-assistant
   annotations:
     tailscale.com/http-redirect: "true"
+    # Tailscale Funnel publishes this hostname to the internet, so that Claude and ChatGPT can
+    # reach the MCP server: they connect to it from their own clouds, also from their desktop
+    # apps. Tailnet devices still connect directly. The gateway decides what the internet gets.
+    # Needs the `funnel` node attribute for the operator's proxy tag (tag:k8s by default) in the
+    # tailnet policy:
+    #   "nodeAttrs": [{"target": ["tag:k8s"], "attr": ["funnel"]}]
+    tailscale.com/funnel: "true"
 spec:
   ingressClassName: tailscale
   rules:
@@ -176,7 +195,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: home-assistant
+                name: gateway
                 port:
                   name: http
   tls:
