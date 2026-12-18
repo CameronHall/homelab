@@ -1,0 +1,206 @@
+# Gateway between the Tailscale ingress and Home Assistant, which is on the internet through
+# Funnel (see the Ingress in deployment.yaml) so that Claude and ChatGPT can reach its MCP server.
+#
+# Tailscale's proxy strips any copy of these headers that a client sends, then sets:
+# - Tailscale-User-Login on requests from a tailnet device that belongs to a user
+# - Tailscale-Funnel-Request on requests from the internet
+# Only the first get the whole of Home Assistant. Everything else, Funnel and tagged devices
+# alike, gets only what an AI app needs once signed in, rate limited. So the login page is not on
+# the internet, and nobody there can guess passwords at it: sign in to an AI app from a tailnet
+# device. Anything that can't be told apart is refused rather than let through.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway
+  namespace: home-assistant
+data:
+  default.conf: |
+    # The client's address, as Tailscale's proxy saw it
+    map $http_x_forwarded_for $client {
+      ""      $binary_remote_addr;
+      default $http_x_forwarded_for;
+    }
+
+    map $http_tailscale_user_login $tailnet_user {
+      ""      0;
+      default 1;
+    }
+
+    # Tailnet users aren't rate limited: an empty key isn't counted
+    map $http_tailscale_user_login $limit_key {
+      ""      $client;
+      default "";
+    }
+
+    # Token exchanges and refreshes, revocations, OAuth discovery: a few a session
+    limit_req_zone $limit_key zone=auth:1m rate=10r/m;
+    # MCP calls: a conversation makes them in bursts
+    limit_req_zone $limit_key zone=mcp:1m rate=5r/s;
+    limit_req_status 429;
+
+    map $http_upgrade $connection_upgrade {
+      ""      "";
+      default upgrade;
+    }
+
+    upstream home_assistant {
+      server home-assistant.home-assistant.svc.cluster.local:80;
+      keepalive 16;
+    }
+
+    server {
+      listen 8080;
+      server_tokens off;
+
+      # Backup uploads
+      client_max_body_size 0;
+
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      # Home Assistant trusts the pod network, so it skips this gateway and the Tailscale proxy
+      # and sees the client's address: its own login bans still work.
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Host $http_x_forwarded_host;
+      proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+      # The frontend's websocket
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $connection_upgrade;
+      proxy_read_timeout 1h;
+      proxy_send_timeout 1h;
+      # Streamed responses, MCP's included
+      proxy_buffering off;
+      proxy_request_buffering off;
+
+      location / {
+        if ($tailnet_user = 0) {
+          return 403;
+        }
+        proxy_pass http://home_assistant;
+      }
+
+      # Each of these needs a token Home Assistant issued, except discovery, which is public
+      location = /api/mcp {
+        limit_req zone=mcp burst=50 nodelay;
+        proxy_pass http://home_assistant;
+      }
+      location ^~ /api/mcp/ {
+        limit_req zone=mcp burst=50 nodelay;
+        proxy_pass http://home_assistant;
+      }
+      location = /auth/token {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://home_assistant;
+      }
+      location = /auth/revoke {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://home_assistant;
+      }
+      location ^~ /.well-known/oauth- {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://home_assistant;
+      }
+
+      location = /healthz {
+        access_log off;
+        return 200;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: home-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: home-assistant-gateway
+  template:
+    metadata:
+      labels:
+        app: home-assistant-gateway
+      annotations:
+        # Restart on config changes. Bump by hand when editing the ConfigMap.
+        home-assistant.homelab/gateway-config: "1"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: gateway
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: home-assistant
+spec:
+  selector:
+    app: home-assistant-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Only the Tailscale proxy may talk to the gateway, since it trusts the headers that proxy sets
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway
+  namespace: home-assistant
+spec:
+  podSelector:
+    matchLabels:
+      app: home-assistant-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - port: 8080
+          protocol: TCP
