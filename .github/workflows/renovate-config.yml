@@ -1,0 +1,25 @@
+name: renovate-config
+
+on:
+  pull_request:
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-config.yml"
+  push:
+    branches: [master]
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-config.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: renovate-config-validator
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # A broken config makes Renovate stop opening PRs without any other sign.
+      - run: npx --yes --package renovate@45.43.0 -- renovate-config-validator --strict renovate.json5
