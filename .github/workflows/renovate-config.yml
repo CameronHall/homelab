@@ -22,4 +22,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # A broken config makes Renovate stop opening PRs without any other sign.
-      - run: npx --yes --package renovate@45.43.0 -- renovate-config-validator --strict renovate.json5
+      - run: npx --yes --package renovate@45.42.0 -- renovate-config-validator --strict renovate.json5
