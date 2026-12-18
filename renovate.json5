@@ -3,9 +3,9 @@
   extends: ['config:recommended'],
   timezone: 'Australia/Sydney',
 
-  // No CI checks exist on this repo yet; without this Renovate would wait
-  // forever for a passing status check before automerging.
-  ignoreTests: true,
+  // Automerge waits for passing status checks (Renovate's default,
+  // ignoreTests: false). The provisioning workflow checks changes under
+  // provisioning/ and to its own workflow file.
 
   // ArgoCD Applications (Helm charts, including OCI repos like ghcr.io)
   argocd: {
@@ -22,6 +22,12 @@
     {
       matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
       automerge: true,
+    },
+    // No CI runs for kube/, so a PR there never gets a status check and
+    // would otherwise wait forever. Keep automerging those without tests.
+    {
+      matchFileNames: ['kube/**'],
+      ignoreTests: true,
     },
     // Docker base-image minors (e.g. python 3.12 -> 3.13) can break builds;
     // leave those as PRs for manual review.

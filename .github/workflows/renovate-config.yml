@@ -1,0 +1,31 @@
+name: renovate-config
+
+on:
+  pull_request:
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-config.yml"
+  push:
+    branches: [master]
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-config.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: renovate-config-validator
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Renovate requires Node >= 24.11.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # A broken config makes Renovate stop opening PRs without any other sign.
+      # No file argument: the validator then finds renovate.json5 itself and
+      # checks it as repository config (a named file is checked as global config).
+      - run: npx --yes --package renovate@45.42.0 -- renovate-config-validator --strict
