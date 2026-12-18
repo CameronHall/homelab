@@ -28,7 +28,7 @@ jobs:
     name: pytest
     # Arm64, like the Mac the provisioning services run on: wheel gaps
     # (such as uvloop on a new Python) show up here, not only in production.
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -43,7 +43,7 @@ jobs:
 
   image:
     name: image (${{ matrix.service }})
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     strategy:
       fail-fast: false
