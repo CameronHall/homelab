@@ -1,0 +1,80 @@
+name: provisioning
+
+on:
+  pull_request:
+    paths:
+      - "provisioning/**"
+      - ".github/workflows/provisioning.yml"
+  push:
+    branches: [master]
+    paths:
+      - "provisioning/**"
+      - ".github/workflows/provisioning.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: provisioning
+
+jobs:
+  test:
+    name: pytest
+    # Arm64, like the Mac the provisioning services run on: wheel gaps
+    # (such as uvloop on a new Python) show up here, not only in production.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          working-directory: provisioning
+      # --locked fails if uv.lock no longer matches pyproject.toml.
+      # Python comes from provisioning/.python-version.
+      - run: uv sync --locked
+      - run: uv run --locked pytest -v
+
+  image:
+    name: image (${{ matrix.service }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: nocloud-bootstrap
+            port: 8080
+          - service: secret-api
+            port: 8081
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build -t ci-${{ matrix.service }} -f ${{ matrix.service }}/Dockerfile .
+      - name: Start and check /healthz
+        env:
+          SERVICE: ${{ matrix.service }}
+          PORT: ${{ matrix.port }}
+        run: |
+          # Dummy values only: enough for the settings to load and the app to start.
+          docker run -d --name "$SERVICE" --tmpfs /data \
+            -e PYTHONPATH=/workspace \
+            -e TS_API_CLIENT_ID=ci-dummy -e TS_API_CLIENT_SECRET=ci-dummy \
+            -e SECRET_API_URL=http://localhost -e CLUSTER_BOOTSTRAP_API_URL=http://localhost \
+            "ci-$SERVICE"
+          for i in $(seq 1 30); do
+            if docker exec "$SERVICE" curl -fsS "http://127.0.0.1:$PORT/healthz"; then
+              echo; echo "healthy after ${i}s"; exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$SERVICE")" != true ]; then
+              echo "container exited"; break
+            fi
+            sleep 1
+          done
+          docker logs "$SERVICE"
+          exit 1
