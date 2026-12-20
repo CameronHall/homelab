@@ -329,6 +329,28 @@ accepts. Compare the init containers and probes with upstream's: their order and
 between releases. A node that is installed from scratch starts with MicroK8s's version and needs
 the same upgrade.
 
+## LAN addresses for pods (Multus)
+
+Pods that need to be on the LAN itself get a second interface there, with an address and MAC of
+their own, through [Multus](../../kube/platform/multus/multus.yaml) and the `lan` network in
+[lan.yaml](../../kube/platform/multus/lan.yaml). That file also lists the reserved addresses,
+192.168.1.200 to .205, and which pod has each. They are static, so UniFi's DHCP pool must not
+hand them out: in UniFi Network, keep the LAN network's DHCP range clear of them.
+
+Home Assistant has 192.168.1.200. If Multus isn't running yet when its pod starts, the pod comes
+up without the LAN interface. Check, and restart it once Multus is up:
+
+```bash
+kubectl -n kube-system rollout status daemonset/kube-multus-ds
+kubectl -n home-assistant exec deploy/home-assistant -- ip -4 addr show net1
+kubectl -n home-assistant rollout restart deployment/home-assistant
+```
+
+Home Assistant's Bluetooth comes from an ESPHome Bluetooth proxy (an ESP32 on the LAN), which it
+discovers on its own: the kernel only allows Bluetooth sockets in the node's own network namespace,
+so it can't use the node's adapter from its pod. Delete the old Bluetooth integration entry for
+the node's adapter.
+
 ## Cleanup
 
 1. Remove unused or expired records:

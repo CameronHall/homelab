@@ -1,0 +1,49 @@
+# The home LAN, as a second interface for pods that need to be on it directly: their own address
+# and MAC there, multicast discovery (mDNS, SSDP), and LAN devices reaching them without NAT.
+# A macvlan on the node's wired link, so it only exists on orion-01.
+#
+# A pod asks for it with an annotation, which picks its address and MAC (02:00 + the address in
+# hex, locally administered, so that UniFi sees the same client after every restart):
+#   k8s.v1.cni.cncf.io/networks: '[{"name": "lan", "namespace": "kube-system", "interface": "net1",
+#     "ips": ["192.168.1.200/24"], "mac": "02:00:c0:a8:01:c8"}]'
+# Only the LAN's own subnet goes through it: the pod's default route stays on the pod network, so
+# internet traffic still leaves as the node, and the Service and NetworkPolicies keep working on
+# the Calico interface. A macvlan can't reach its parent, so such a pod can't reach 192.168.1.169
+# (the node) on the LAN interface, only through Services.
+#
+# Addresses reserved for pods, outside UniFi's DHCP pool. A Deployment that uses one needs the
+# Recreate strategy, or two pods briefly share the address.
+#   192.168.1.200  02:00:c0:a8:01:c8  Home Assistant
+#   192.168.1.201  02:00:c0:a8:01:c9  (free)
+#   192.168.1.202  02:00:c0:a8:01:ca  (free)
+#   192.168.1.203  02:00:c0:a8:01:cb  (free)
+#   192.168.1.204  02:00:c0:a8:01:cc  (free)
+#   192.168.1.205  02:00:c0:a8:01:cd  (free)
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: lan
+  namespace: kube-system
+  annotations:
+    # Its CRD comes in the same sync (multus.yaml)
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  config: |
+    {
+      "cniVersion": "1.0.0",
+      "name": "lan",
+      "plugins": [
+        {
+          "type": "macvlan",
+          "master": "enp2s0",
+          "mode": "bridge",
+          "ipam": { "type": "static" },
+          "capabilities": { "ips": true }
+        },
+        {
+          "type": "tuning",
+          "capabilities": { "mac": true }
+        }
+      ]
+    }
