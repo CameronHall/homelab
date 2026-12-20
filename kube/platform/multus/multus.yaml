@@ -194,13 +194,13 @@ spec:
         - name: kube-multus
           image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2-thick
           command: [/usr/src/multus-cni/bin/multus-daemon]
-          # Upstream's 50Mi limit is known to be too tight
+          # No memory limit: the daemon runs each pod's delegate plugins (Calico) in its own cgroup.
+          # After a reboot every pod on the node sets up at once, and 200Mi was OOM-killed in a
+          # loop, which kept every pod, Argo CD's included, from starting.
           resources:
             requests:
               cpu: 20m
               memory: 50Mi
-            limits:
-              memory: 200Mi
           securityContext:
             privileged: true
           terminationMessagePolicy: FallbackToLogsOnError
