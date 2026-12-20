@@ -215,6 +215,12 @@ spec:
             # The same path as on the node, as multus-daemon expects
             - name: cnibin
               mountPath: /var/snap/microk8s/current/opt/cni/bin
+            # Most of microk8s's plugins there (macvlan, static, ...) are links into the snap, and
+            # the daemon looks plugins up before it enters the node's root
+            - name: snap
+              mountPath: /snap/microk8s
+              readOnly: true
+              mountPropagation: HostToContainer
             - name: host-run
               mountPath: /host/run
             - name: host-var-lib-cni-multus
@@ -244,6 +250,9 @@ spec:
         - name: cnibin
           hostPath:
             path: /var/snap/microk8s/current/opt/cni/bin
+        - name: snap
+          hostPath:
+            path: /snap/microk8s
         - name: hostroot
           hostPath:
             path: /
