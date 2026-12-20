@@ -120,10 +120,12 @@ metadata:
     tier: node
     app: multus
 data:
-  # Delegate plugins run chrooted into the node, so their paths are the node's
+  # Delegate plugins run chrooted into the node, so their paths are the node's. containerd doesn't
+  # pass microk8s's plugin directory on, hence binDir.
   daemon-config.json: |
     {
         "chrootDir": "/hostroot",
+        "binDir": "/var/snap/microk8s/current/opt/cni/bin",
         "cniVersion": "0.3.1",
         "logLevel": "error",
         "logToStderr": true,
@@ -154,6 +156,9 @@ spec:
         tier: node
         app: multus
         name: multus
+      annotations:
+        # The daemon reads its config only at start. Bump by hand when editing the ConfigMap.
+        multus.homelab/daemon-config: "2"
     spec:
       hostNetwork: true
       hostPID: true
