@@ -74,6 +74,27 @@ spec:
       # The image allows itself this long to flush the database
       terminationGracePeriodSeconds: 240
       initContainers:
+        # The LAN interface takes the LAN's whole subnet, the node's own address included, so
+        # replies to the kubelet's probes would leave through it, and a macvlan can't reach its own
+        # node. Traffic from the pod network's address goes back through the pod network instead.
+        - name: pod-routes
+          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          command:
+            - sh
+            - -ec
+            - |
+              ip=$(ip -4 addr show dev eth0 | awk '/inet / { split($2, a, "/"); print a[1] }')
+              gw=$(ip -4 route show default | awk '/dev eth0/ { print $3 }')
+              ip route replace default via "$gw" dev eth0 onlink table 100
+              ip rule del pref 100 2>/dev/null || true
+              ip rule add pref 100 from "$ip" lookup 100
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+            seccompProfile:
+              type: RuntimeDefault
         # Home Assistant answers 400 to proxied requests until it trusts the proxy, here the
         # Tailscale ingress on the pod network. An `http:` block in configuration.yaml doesn't do:
         # it is deprecated, and reverted after 5 minutes unless confirmed in the UI. So this writes
