@@ -75,6 +75,7 @@ The card is reserved for the UniFi hotspot gateway, so the script also prepares 
 - microk8s no longer reissues its certificates when the node's addresses change. Otherwise every
   failover would restart all pods, the gateway included.
 - Calico uses the node's Kubernetes address instead of the first one it finds.
+- The gateway gets a LAN address of its own (see below).
 
 After the node's final reboot, this should list an interface:
 
@@ -96,6 +97,26 @@ sudo mokutil --import /var/lib/shim-signed/mok/MOK.der
 
 2. Reboot. On the blue *MOK management* screen, press a key within about 10 seconds, then choose
    *Enroll MOK*, *Continue*, *Yes*, and type the password.
+
+### The gateway's own address
+
+UniFi would otherwise show the node and the U5G Max as one client with one address. So the
+script adds `uhg-lan`, a macvlan interface on the wired link with the gateway's MAC
+(`02:e1:43:e0:0f:35`, also in the gateway's Deployment), which gets an address of its own by
+DHCP. Its default route has a higher metric, so the node's own traffic doesn't use it. In UniFi,
+reserve the address of the client with that MAC (it asks for the name `U5G-Max`).
+
+The gateway's pod doesn't start on a node without `uhg-lan`. To add it to an existing node, run
+the script there (see Maintenance below) and reboot, before Argo CD rolls out a Deployment that
+uses it. Then check:
+
+```bash
+ip -br -4 addr show uhg-lan
+```
+
+The web UI then moves to `http://<that address>:8088`. If UniFi keeps showing the U5G Max at the
+node's address, or its WAN stays down, force a provision of it in UniFi Network, or forget and
+adopt it again.
 
 ### If the node's LAN address changes
 
