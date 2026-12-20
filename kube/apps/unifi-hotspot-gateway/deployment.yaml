@@ -3,7 +3,9 @@
 # Runs on the node with a spare Wi-Fi card and a wired link to the UniFi LAN. The pod stays
 # Pending until that node is labelled:
 #   kubectl label node <node> homelab/hotspot-wifi=true
-# Web UI: http://<node LAN IP>:8088 (the first visit sets the password, from the LAN only)
+# It has a LAN address of its own, from the uhg-lan interface that install-mt7902-wifi.sh adds to
+# the node (see provisioning/docs/runbook.md). The pod doesn't start until that interface exists.
+# Web UI: http://<gateway's LAN IP>:8088 (the first visit sets the password, from the LAN only)
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -55,6 +57,9 @@ spec:
         - name: host-setup
           image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
           args: [host-setup]
+          env:
+            - name: UHG_LAN
+              value: uhg-lan
           securityContext:
             privileged: true
           volumeMounts:
@@ -64,9 +69,10 @@ spec:
             - name: modules
               mountPath: /lib/modules
               readOnly: true
-        # UniFi identifies devices by MAC. By default the gateway reports the node's own, and the
-        # node then shows up as the U5G Max. Changing this drops the adoption: forget the U5G Max
-        # in UniFi Network first, then adopt the new one.
+        # UniFi identifies devices by MAC. By default the gateway reports its LAN interface's, so
+        # this is the MAC of uhg-lan, which install-mt7902-wifi.sh sets: change both together.
+        # Changing it drops the adoption: forget the U5G Max in UniFi Network first, then adopt the
+        # new one.
         - name: device-mac
           image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
           env:
@@ -98,7 +104,10 @@ spec:
       containers:
         - name: gateway
           image: ghcr.io/cameronhall/unifi-hotspot-gateway:0.1.0
-          # Interfaces are auto-detected; set UHG_LAN / UHG_WIFI on both containers to override
+          # The Wi-Fi interface is auto-detected; set UHG_WIFI on both containers to override
+          env:
+            - name: UHG_LAN
+              value: uhg-lan
           ports:
             - name: http
               containerPort: 8088

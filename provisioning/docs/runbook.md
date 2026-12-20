@@ -75,6 +75,7 @@ The card is reserved for the UniFi hotspot gateway, so the script also prepares 
 - microk8s no longer reissues its certificates when the node's addresses change. Otherwise every
   failover would restart all pods, the gateway included.
 - Calico uses the node's Kubernetes address instead of the first one it finds.
+- The gateway gets a LAN address of its own (see below).
 
 After the node's final reboot, this should list an interface:
 
@@ -96,6 +97,26 @@ sudo mokutil --import /var/lib/shim-signed/mok/MOK.der
 
 2. Reboot. On the blue *MOK management* screen, press a key within about 10 seconds, then choose
    *Enroll MOK*, *Continue*, *Yes*, and type the password.
+
+### The gateway's own address
+
+UniFi would otherwise show the node and the U5G Max as one client with one address. So the
+script adds `uhg-lan`, a macvlan interface on the wired link with the gateway's MAC
+(`02:e1:43:e0:0f:35`, also in the gateway's Deployment), which gets an address of its own by
+DHCP. Its default route has a higher metric, so the node's own traffic doesn't use it. In UniFi,
+reserve the address of the client with that MAC (it asks for the name `U5G-Max`).
+
+The gateway's pod doesn't start on a node without `uhg-lan`. To add it to an existing node, run
+the script there (see Maintenance below) and reboot, before Argo CD rolls out a Deployment that
+uses it. Then check:
+
+```bash
+ip -br -4 addr show uhg-lan
+```
+
+The web UI then moves to `http://<that address>:8088`. If UniFi keeps showing the U5G Max at the
+node's address, or its WAN stays down, force a provision of it in UniFi Network, or forget and
+adopt it again.
 
 ### If the node's LAN address changes
 
@@ -307,6 +328,28 @@ Add a directory like `v3.33.1` with the new commit, and check which releases its
 accepts. Compare the init containers and probes with upstream's: their order and commands change
 between releases. A node that is installed from scratch starts with MicroK8s's version and needs
 the same upgrade.
+
+## LAN addresses for pods (Multus)
+
+Pods that need to be on the LAN itself get a second interface there, with an address and MAC of
+their own, through [Multus](../../kube/platform/multus/multus.yaml) and the `lan` network in
+[lan.yaml](../../kube/platform/multus/lan.yaml). That file also lists the reserved addresses,
+192.168.1.200 to .205, and which pod has each. They are static, so UniFi's DHCP pool must not
+hand them out: in UniFi Network, keep the LAN network's DHCP range clear of them.
+
+Home Assistant has 192.168.1.200. If Multus isn't running yet when its pod starts, the pod comes
+up without the LAN interface. Check, and restart it once Multus is up:
+
+```bash
+kubectl -n kube-system rollout status daemonset/kube-multus-ds
+kubectl -n home-assistant exec deploy/home-assistant -- ip -4 addr show net1
+kubectl -n home-assistant rollout restart deployment/home-assistant
+```
+
+Home Assistant's Bluetooth comes from an ESPHome Bluetooth proxy (an ESP32 on the LAN), which it
+discovers on its own: the kernel only allows Bluetooth sockets in the node's own network namespace,
+so it can't use the node's adapter from its pod. Delete the old Bluetooth integration entry for
+the node's adapter.
 
 ## Cleanup
 

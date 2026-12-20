@@ -32,8 +32,56 @@ fi
 install -d /etc/systemd/network
 printf '[Match]\nType=wlan\n\n[Link]\nUnmanaged=yes\n' > /etc/systemd/network/05-unmanaged-wifi.network
 
-# Joining a hotspot gives the node another IP address. microk8s would reissue its certificates and
-# restart every pod, the gateway included, and Calico could pick that address for the pod network.
+# The gateway gets a LAN address of its own, so that UniFi doesn't show the node and the U5G Max
+# as one client. It is a macvlan interface on the wired link, with the gateway's DEVICE_MAC from
+# kube/apps/unifi-hotspot-gateway/deployment.yaml (change both together), and its address comes
+# from DHCP: reserve it in UniFi. Its default route has a higher metric than the wired one, so the
+# node's own traffic stays where it was. That includes the GRE packets, which leave through the
+# wired link with the gateway's address as source: hence the ARP settings, so that each address
+# keeps its own MAC.
+UHG_LAN_MAC="02:e1:43:e0:0f:35"
+lan="$(ip -4 route show default | grep -v 'dev uhg-lan' | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+lan_network="$(networkctl status "${lan:-none}" 2>/dev/null | awk '$1 == "Network" && $2 == "File:" { print $3 }')"
+if [ -z "${lan}" ] || [ ! -f "${lan_network}" ]; then
+  echo "WARNING: no wired interface managed by systemd-networkd; the gateway shares the node's address"
+else
+  printf '[NetDev]\nName=uhg-lan\nKind=macvlan\nMACAddress=%s\n\n[MACVLAN]\nMode=bridge\n' "${UHG_LAN_MAC}" \
+    > /etc/systemd/network/05-uhg-lan.netdev
+  # A drop-in, as netplan writes the wired link's own file and doesn't know macvlan
+  install -d "/etc/systemd/network/$(basename "${lan_network}").d"
+  printf '[Network]\nMACVLAN=uhg-lan\n' > "/etc/systemd/network/$(basename "${lan_network}").d/uhg-lan.conf"
+  cat > /etc/systemd/network/05-uhg-lan.network <<'EOF'
+[Match]
+Name=uhg-lan
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPv4]
+ClientIdentifier=mac
+Hostname=U5G-Max
+RouteMetric=2048
+UseDNS=no
+UseDomains=no
+UseNTP=no
+EOF
+  # Only the interface that has an address answers ARP for it, and the wired link asks with its own
+  cat > /etc/sysctl.d/60-uhg-lan.conf <<EOF
+net.ipv4.conf.${lan}.arp_ignore = 1
+net.ipv4.conf.${lan}.arp_announce = 2
+net.ipv4.conf.uhg-lan.arp_ignore = 1
+net.ipv4.conf.uhg-lan.arp_announce = 2
+# Replies from UniFi arrive on uhg-lan while the route back is the wired link
+net.ipv4.conf.uhg-lan.rp_filter = 2
+EOF
+  echo "gateway interface uhg-lan (${UHG_LAN_MAC}) on ${lan}: comes up after the reboot"
+fi
+
+# Joining a hotspot gives the node another IP address, as does uhg-lan. microk8s would reissue its
+# certificates and restart every pod, the gateway included, and Calico could pick such an address
+# for the pod network.
 if command -v microk8s >/dev/null; then
   touch /var/snap/microk8s/current/var/lock/no-cert-reissue
   microk8s kubectl -n kube-system set env daemonset/calico-node -c calico-node \

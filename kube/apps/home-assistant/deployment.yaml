@@ -1,6 +1,10 @@
 # Home Assistant: https://www.home-assistant.io
 #
-# Web UI: https://home-assistant.seagull-monster.ts.net, or http://<node LAN IP>:8123 from the LAN
+# Web UI: https://home-assistant.seagull-monster.ts.net, or http://192.168.1.200:8123 from the LAN
+#
+# It has that address of its own on the LAN, through Multus (kube/platform/multus/lan.yaml), where
+# its discovery (mDNS, SSDP, DHCP) runs. Bluetooth comes from an ESPHome Bluetooth proxy on the
+# LAN: the kernel only allows Bluetooth sockets in the node's own network namespace.
 # The first visit creates the owner account. Everything else is configured in the UI and kept in
 # the `config` volume, not in git.
 #
@@ -20,7 +24,7 @@ kind: Namespace
 metadata:
   name: home-assistant
   labels:
-    # hostNetwork needs this
+    # NET_RAW, for DHCP discovery, needs this
     pod-security.kubernetes.io/enforce: privileged
   annotations:
     # Deleting the namespace would delete the `config` volume with it
@@ -58,9 +62,12 @@ spec:
     metadata:
       labels:
         app: home-assistant
+      annotations:
+        # Device discovery (mDNS, SSDP, DHCP) only works from the LAN itself
+        k8s.v1.cni.cncf.io/networks: |
+          [{"name": "lan", "namespace": "kube-system", "interface": "net1",
+            "ips": ["192.168.1.200/24"], "mac": "02:00:c0:a8:01:c8"}]
     spec:
-      # Device discovery (mDNS, SSDP, DHCP) only works from the LAN itself
-      hostNetwork: true
       # The node's resolver, so LAN names work
       dnsPolicy: Default
       automountServiceAccountToken: false
@@ -99,21 +106,46 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /config
+        # Left to itself, Home Assistant discovers devices through the interface of its default
+        # route, which is the pod network's. This picks the LAN instead, once, in the same way.
+        # Afterwards it is managed under Settings > System > Network > Network adapter.
+        - name: lan-adapter
+          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          command:
+            - sh
+            - -ec
+            - |
+              [ ! -e /config/.storage/core.network ] || exit 0
+              mkdir -p /config/.storage
+              cat > /config/.storage/core.network <<'JSON'
+              {
+                "version": 1,
+                "key": "core.network",
+                "data": {
+                  "configured_adapters": ["net1"]
+                }
+              }
+              JSON
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: config
+              mountPath: /config
       containers:
         - name: home-assistant
           image: ghcr.io/home-assistant/home-assistant:2026.12.3
           ports:
             - name: http
               containerPort: 8123
-          # All for Bluetooth, through the node's BlueZ (needs the `bluez` package there). Ubuntu's
-          # D-Bus refuses clients with the default AppArmor profile. Access to the system bus as
-          # root amounts to root on the node.
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
-              add: [NET_ADMIN, NET_RAW]
-            appArmorProfile:
-              type: Unconfined
+              # DHCP discovery listens for DHCP requests on the LAN
+              add: [NET_RAW]
             seccompProfile:
               type: RuntimeDefault
           # Up to 10 minutes: the first start and upgrades install packages
@@ -146,17 +178,10 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /config
-            - name: dbus
-              mountPath: /run/dbus
-              readOnly: true
       volumes:
         - name: config
           persistentVolumeClaim:
             claimName: config
-        - name: dbus
-          hostPath:
-            path: /run/dbus
-            type: Directory
 ---
 apiVersion: v1
 kind: Service
