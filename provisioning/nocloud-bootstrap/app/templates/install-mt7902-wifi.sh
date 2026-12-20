@@ -120,8 +120,11 @@ install -m 0644 "${SRC}/mt76_git.conf" /etc/modprobe.d/mt76_git.conf
 dkms install mt76/1.0 -k "${kver}"
 
 modinfo -k "${kver}" -F filename mt7921e_git
-if mokutil --sb-state 2>/dev/null | grep enabled >/dev/null; then
-  echo "WARNING: Secure Boot is on, so the driver only loads once its key is enrolled. Run" \
-    "'mokutil --import /var/lib/shim-signed/mok/MOK.der', reboot, and choose Enroll MOK on the console"
+# DKMS signs the driver with this key; Secure Boot only loads it once the key is enrolled
+MOK="/var/lib/shim-signed/mok/MOK.der"
+if mokutil --sb-state 2>/dev/null | grep enabled >/dev/null \
+  && ! mokutil --test-key "${MOK}" 2>/dev/null | grep "already enrolled" >/dev/null; then
+  echo "WARNING: Secure Boot is on and the driver's signing key isn't enrolled, so the driver" \
+    "won't load. Run 'mokutil --import ${MOK}', reboot, and choose Enroll MOK on the console"
 fi
 echo "driver installed; reboot to use it"
