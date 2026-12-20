@@ -147,6 +147,8 @@ def test_wifi_driver_script_is_embedded_unchanged_and_runs_before_the_final_rebo
     bootstrap = files["/usr/local/bin/bootstrap.sh"]["content"]
     main = bootstrap.split("main() {")[1]
     assert main.index("configure_cluster") < main.index("install_wifi_driver") < main.index("reboot")
+    # Joining nodes register with their Tailscale address from the start
+    assert main.index("install_k8s") < main.index("pin_node_ip") < main.index("configure_cluster")
 
     for content in (source, bootstrap):
         subprocess.run(["bash", "-n"], input=content, text=True, check=True)
