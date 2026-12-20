@@ -120,8 +120,22 @@ adopt it again.
 
 ### If the node's LAN address changes
 
-Reserve the address in UniFi to avoid this. If it changes anyway, let microk8s reissue its
-certificate once. This restarts all pods:
+The node's Kubernetes address is its Tailscale address (`bootstrap.sh` sets the kubelet's
+`--node-ip`), and kubectl reaches the API server there too, so a new LAN address breaks nothing
+in the cluster. Reserve the address in UniFi anyway: the hotspot gateway and UniFi itself are
+easier to follow with a fixed one.
+
+On a node provisioned before `--node-ip` was set, do it by hand once. The kubelet restarts, the
+pods keep running:
+
+```bash
+echo "--node-ip=$(tailscale ip -4 | head -n 1)" | sudo tee -a /var/snap/microk8s/current/args/kubelet
+sudo snap restart microk8s.daemon-kubelite
+```
+
+If the Tailscale address itself isn't in the kubelet's certificate (`kubectl logs` fails with
+"certificate is valid for ..."), let microk8s reissue its certificates once. This restarts all
+pods:
 
 ```bash
 sudo rm /var/snap/microk8s/current/var/lock/no-cert-reissue

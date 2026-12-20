@@ -299,6 +299,31 @@ autoinstall:
             microk8s status --wait-ready
           }
 
+          # The node's Kubernetes address is its Tailscale one, which stays put when the LAN address
+          # changes. The API server reaches the kubelet there (logs, exec), so it must be in the
+          # kubelet's certificate, which nodes with the hotspot card never reissue (no-cert-reissue).
+          pin_node_ip() {
+            local ts_ip
+            local args="/var/snap/microk8s/current/args/kubelet"
+            local cert="/var/snap/microk8s/current/certs/kubelet.crt"
+
+            ts_ip="$(tailscale ip -4 | head -n 1)"
+            if [ -z "${ts_ip}" ]; then
+              log "WARNING: no Tailscale address; the kubelet picks its own node address"
+              return 0
+            fi
+            if ! grep -qx -- "--node-ip=${ts_ip}" "${args}"; then
+              sed -i '/^--node-ip=/d' "${args}"
+              printf -- '--node-ip=%s\n' "${ts_ip}" >> "${args}"
+              snap restart microk8s.daemon-kubelite
+            fi
+            if ! openssl x509 -in "${cert}" -noout -ext subjectAltName | grep -q "IP Address:${ts_ip}\(,\|$\)"; then
+              log "WARNING: the kubelet's certificate lacks ${ts_ip}: kubectl logs and exec will fail"
+            fi
+            microk8s status --wait-ready
+            log "node address pinned to ${ts_ip}"
+          }
+
           discover_api_endpoint() {
             local endpoint
             endpoint="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
@@ -478,6 +503,7 @@ autoinstall:
             fetch_secrets
             write_secret_payload
             install_k8s
+            pin_node_ip
             configure_cluster
             role="$(jq -r '.role // empty' "${BOOTSTRAP_JSON}" 2>/dev/null || true)"
             if [ "${role}" = "bootstrap" ]; then
