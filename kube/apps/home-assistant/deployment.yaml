@@ -78,7 +78,7 @@ spec:
         # replies to the kubelet's probes would leave through it, and a macvlan can't reach its own
         # node. Traffic from the pod network's address goes back through the pod network instead.
         - name: pod-routes
-          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          image: ghcr.io/home-assistant/home-assistant:2026.12.4
           command:
             - sh
             - -ec
@@ -101,7 +101,7 @@ spec:
         # the settings store, in its oldest format, which Home Assistant upgrades on first start.
         # Afterwards they are managed under Settings > System > Network.
         - name: trust-ingress
-          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          image: ghcr.io/home-assistant/home-assistant:2026.12.4
           command:
             - sh
             - -ec
@@ -131,7 +131,7 @@ spec:
         # route, which is the pod network's. This picks the LAN instead, once, in the same way.
         # Afterwards it is managed under Settings > System > Network > Network adapter.
         - name: lan-adapter
-          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          image: ghcr.io/home-assistant/home-assistant:2026.12.4
           command:
             - sh
             - -ec
@@ -158,7 +158,7 @@ spec:
               mountPath: /config
       containers:
         - name: home-assistant
-          image: ghcr.io/home-assistant/home-assistant:2026.12.3
+          image: ghcr.io/home-assistant/home-assistant:2026.12.4
           ports:
             - name: http
               containerPort: 8123
