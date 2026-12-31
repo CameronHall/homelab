@@ -129,6 +129,7 @@ autoinstall:
           RESPONSE_FILE="${STATE_DIR}/response.json"
           CLUSTER_REQUEST_FILE="${STATE_DIR}/cluster-request.json"
           BOOTSTRAP_JSON="/run/bootstrap/cluster.json"
+          ROLE_FILE="${STATE_DIR}/cluster-role"
           SECRETS_FILE="/etc/bootstrap/secrets.env"
           CONFIG_FILE="/etc/bootstrap/config.json"
           STATUS_FILE="${STATE_DIR}/tailscale-status.json"
@@ -146,6 +147,13 @@ autoinstall:
           log() {
             printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "${LOG_FILE}"
           }
+
+          # Every run fetches the secrets again until SENTINEL exists, so a retry never needs the old
+          # files. The trap also removes them when a run fails and no retry succeeds.
+          wipe_secrets() {
+            rm -f "${RESPONSE_FILE}" "${SECRETS_FILE}" "${BOOTSTRAP_JSON}"
+          }
+          trap wipe_secrets EXIT
 
           write_if_changed() {
             local destination="$1"
@@ -274,6 +282,8 @@ autoinstall:
               file_path="$(printf '%s' "${file_entry}" | jq -r '.path')"
               printf '%s' "${file_entry}" | jq -r '.content' | write_if_changed "${file_path}"
             done
+
+            rm -f "${RESPONSE_FILE}"
           }
 
           upgrade_firmware() {
@@ -384,8 +394,9 @@ autoinstall:
 
           seed_eso_credentials() {
             local client_id client_secret
-            client_id="$(grep '^INFISICAL_CLIENT_ID=' "${SECRETS_FILE}" | cut -d= -f2- | tr -d "'" | tr -d '"')"
-            client_secret="$(grep '^INFISICAL_CLIENT_SECRET=' "${SECRETS_FILE}" | cut -d= -f2- | tr -d "'" | tr -d '"')"
+            # Not grep: it fails when a key is missing, which would end the script here.
+            client_id="$(sed -n 's/^INFISICAL_CLIENT_ID=//p' "${SECRETS_FILE}" | tr -d "'" | tr -d '"')"
+            client_secret="$(sed -n 's/^INFISICAL_CLIENT_SECRET=//p' "${SECRETS_FILE}" | tr -d "'" | tr -d '"')"
 
             if [ -z "${client_id}" ] || [ -z "${client_secret}" ]; then
               log "INFISICAL_CLIENT_ID or INFISICAL_CLIENT_SECRET not present in secrets payload; skipping ESO credential seeding"
@@ -400,8 +411,6 @@ autoinstall:
               --from-literal=clientSecret="${client_secret}" \
               --dry-run=client -o yaml | microk8s kubectl apply -f -
             log "ESO credentials seeded"
-            rm -f "${SECRETS_FILE}"
-            log "secrets file wiped"
           }
 
           install_argocd() {
@@ -485,6 +494,8 @@ autoinstall:
                 ;;
             esac
 
+            # A retry skips this function, but still needs the role.
+            printf '%s\n' "${role}" > "${ROLE_FILE}"
             touch "${CLUSTER_SENTINEL}"
             chmod 0600 "${CLUSTER_SENTINEL}"
           }
@@ -505,9 +516,13 @@ autoinstall:
             install_k8s
             pin_node_ip
             configure_cluster
-            role="$(jq -r '.role // empty' "${BOOTSTRAP_JSON}" 2>/dev/null || true)"
+            role="$(cat "${ROLE_FILE}")"
             if [ "${role}" = "bootstrap" ]; then
               seed_eso_credentials
+            fi
+            wipe_secrets
+            log "bootstrap secrets wiped"
+            if [ "${role}" = "bootstrap" ]; then
               install_argocd
             fi
             install_wifi_driver
