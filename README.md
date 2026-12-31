@@ -34,7 +34,10 @@ Operator                nocloud-bootstrap       secret-api (on Tailscale)
    |                          |                        |
    |              first node only:                     |
    |                seeds infisical-universal-auth k8s Secret
-   |                wipes /etc/bootstrap/secrets.env   |
+   |                          |                        |
+   |              every node wipes its secrets files   |
+   |                          |                        |
+   |              first node only:                     |
    |                installs ArgoCD + root Application |
    |                          |                        |
    |              ArgoCD reconciles kube/              |
@@ -46,12 +49,10 @@ Operator                nocloud-bootstrap       secret-api (on Tailscale)
 Secrets never appear in git or in cloud-init responses. They are delivered
 only after the node has joined the tailnet and been manually approved.
 `secret-api` fetches secrets from Infisical Cloud at request time using
-Universal Auth and injects them into the bootstrap payload. The first node
-deletes `/etc/bootstrap/secrets.env` immediately after seeding ESO.
-
-Known gap: nodes that join an existing cluster keep that file, and every node
-keeps the raw response in `/var/lib/bootstrap/response.json`. Only root can
-read them.
+Universal Auth and injects them into the bootstrap payload. Every node
+deletes its copies once it has its cluster role and, on the first node, ESO has
+its credentials. They are also deleted if bootstrap fails; a retry fetches them
+again.
 
 ### GitOps reconciliation
 
@@ -161,7 +162,7 @@ microk8s kubectl -n argocd get applications
 
 | Layer | Mechanism |
 |---|---|
-| Bootstrap credentials | Delivered by `secret-api` at first boot, not fully wiped yet (see [Secret delivery](#secret-delivery)) |
+| Bootstrap credentials | Delivered by `secret-api` at first boot, wiped by every node during bootstrap |
 | ESO auth | `infisical-universal-auth` k8s Secret seeded by bootstrap node |
 | Application secrets | `ExternalSecret` resources pull from Infisical via ESO |
 | Git | No secrets ever committed |
