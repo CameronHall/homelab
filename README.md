@@ -30,14 +30,17 @@ Operator                nocloud-bootstrap       secret-api (on Tailscale)
    |                          |-- Infisical: fetch secrets -->
    |                          |<- secrets + INFISICAL credentials -
    |                          |                        |
-   |              node seeds infisical-universal-auth k8s Secret
-   |              node wipes /etc/bootstrap/secrets.env
-   |                          |                        |
    |              microk8s bootstraps or joins cluster |
    |                          |                        |
-   |-- apply bootstrap/argocd-bootstrap-manifests/ --->|
-   |                                                   |
-   |              ArgoCD reconciles apps/              |
+   |              first node only:                     |
+   |                seeds infisical-universal-auth k8s Secret
+   |                          |                        |
+   |              every node wipes its secrets files   |
+   |                          |                        |
+   |              first node only:                     |
+   |                installs ArgoCD + root Application |
+   |                          |                        |
+   |              ArgoCD reconciles kube/              |
    |              ESO syncs secrets from Infisical     |
 ```
 
@@ -46,38 +49,44 @@ Operator                nocloud-bootstrap       secret-api (on Tailscale)
 Secrets never appear in git or in cloud-init responses. They are delivered
 only after the node has joined the tailnet and been manually approved.
 `secret-api` fetches secrets from Infisical Cloud at request time using
-Universal Auth, injects them into the bootstrap payload, and the node
-discards the credentials file immediately after seeding ESO.
+Universal Auth and injects them into the bootstrap payload. Every node
+deletes its copies once it has its cluster role and, on the first node, ESO has
+its credentials. They are also deleted if bootstrap fails; a retry fetches them
+again.
 
 ### GitOps reconciliation
 
 Once ArgoCD is bootstrapped it takes ownership of the cluster state from this
-repo. Everything under `apps/` is reconciled automatically — operators,
-workloads, and secrets configuration.
+repo. Everything under `kube/` on `master` is reconciled automatically —
+operators, workloads, and secrets configuration. Pruning and self-healing are
+on: deleting a manifest deletes its resources, and manual changes to managed
+resources are reverted.
+
+Calico is the exception. Its manifests are in `provisioning/calico/` and are
+applied by hand, following the [runbook](provisioning/docs/runbook.md#calico).
 
 ## Repository layout
 
 ```
-bootstrap/
-  argocd-bootstrap-manifests/   # One-time bootstrap: ArgoCD + ESO CRDs
-argocd/
-  app-of-apps.yaml              # Root ArgoCD Application watching apps/
-apps/
-  other-operators/
-    external-secrets/           # ESO Helm Application + ClusterSecretStore
-  tailscale-operator/           # Tailscale operator + ExternalSecret
-  workloads/
-helm-values/                    # Helm value overrides referenced by ArgoCD apps
+kube/
+  clusters/homelab/             # Root ArgoCD Applications: platform and apps
+  platform/                     # ArgoCD, ESO, Tailscale operator, Multus, ...
+  apps/                         # Workloads, one directory each
 provisioning/                   # Provisioning services (see provisioning/README.md)
   nocloud-bootstrap/            # Serves cloud-init seed data over HTTP
   secret-api/                   # Delivers secrets post-Tailscale-approval
-  scripts/                      # create_node.py, qemu_test.sh
-  docs/                         # Architecture, runbooks, threat model
+  shared/                       # Database models and helpers for both services
+  scripts/                      # create_node.py, qemu_test.sh, ...
+  calico/                       # Calico manifests, applied by hand
+  policy/                       # Example Tailscale ACL policy
+  tests/                        # pytest suite
+  docs/                         # Architecture, runbook, local testing, threat model
 ```
 
 ## Prerequisites
 
 - Docker + Docker Compose (for provisioning services)
+- [uv](https://docs.astral.sh/uv/) (for the provisioning scripts and tests)
 - `qemu-system-aarch64` + `qemu-img` (for local VM testing)
 - EDK2 AARCH64 firmware (`/opt/homebrew/share/qemu/edk2-aarch64-code.fd`)
 - A Tailscale account with an OAuth client and ACL tag `tag:bootstrap`
@@ -119,8 +128,11 @@ served via `tailscale serve`).
 
 ```bash
 cd provisioning
-python scripts/create_node.py --hostname k8s-01
+uv run python scripts/create_node.py --hostname k8s-01 --base-url http://<provisioning-host>:8080
 ```
+
+`--base-url` is the address where the node can reach `nocloud-bootstrap`. Boot
+the node with the `boot_arg` that the script prints.
 
 For local VM testing:
 
@@ -134,23 +146,23 @@ The node boots, joins the tailnet with `tag:bootstrap`, and waits.
 Approve it in the [Tailscale Admin console](https://login.tailscale.com/admin/machines).
 The bootstrap script then fetches secrets and completes automatically.
 
-### 5. Bootstrap ArgoCD
+### 5. Check ArgoCD
 
-After the first node finishes bootstrapping:
+There is nothing to apply by hand: the first node installs ArgoCD and a root
+Application pointing at `kube/clusters/homelab`, then reboots. ArgoCD then
+deploys everything under `kube/platform` and `kube/apps`. ESO reads the
+`infisical-universal-auth` secret seeded during bootstrap to sync secrets from
+Infisical.
 
 ```bash
-microk8s kubectl apply -k bootstrap/argocd-bootstrap-manifests/
+microk8s kubectl -n argocd get applications
 ```
-
-ArgoCD installs itself, then reconciles `apps/` — deploying ESO, Tailscale
-operator, and any workloads. ESO reads the `infisical-universal-auth` secret
-seeded during bootstrap to sync secrets from Infisical.
 
 ## Secrets management
 
 | Layer | Mechanism |
 |---|---|
-| Bootstrap credentials | Delivered by `secret-api` at first boot, wiped immediately after use |
+| Bootstrap credentials | Delivered by `secret-api` at first boot, wiped by every node during bootstrap |
 | ESO auth | `infisical-universal-auth` k8s Secret seeded by bootstrap node |
 | Application secrets | `ExternalSecret` resources pull from Infisical via ESO |
 | Git | No secrets ever committed |
@@ -158,12 +170,13 @@ seeded during bootstrap to sync secrets from Infisical.
 To rotate the ESO credentials:
 
 1. Generate a new client secret in Infisical for the Machine Identity.
-2. Update `INFISICAL_CLIENT_SECRET` in `.env` and restart the provisioning services.
+2. Update `INFISICAL_CLIENT_SECRET` in `provisioning/.env`, then run `make start` in `provisioning/`
+   (`make restart` doesn't reload `.env`).
 3. On the cluster: `kubectl create secret generic infisical-universal-auth -n external-secrets --from-literal=clientId=... --from-literal=clientSecret=... --dry-run=client -o yaml | kubectl apply -f -`
 
 ## Adding nodes
 
-1. `python scripts/create_node.py --hostname k8s-02`
+1. In `provisioning/`: `uv run python scripts/create_node.py --hostname k8s-02 --base-url http://<provisioning-host>:8080`
 2. Boot the new node with the seed URL (or `make vm` for local testing).
 3. Approve in Tailscale Admin.
 4. The node bootstraps and joins the existing cluster automatically via
@@ -172,19 +185,19 @@ To rotate the ESO credentials:
 ## ArgoCD app structure
 
 ```
-homelab-system (argocd/)
-  └── app-of-apps watches apps/
-
-homelab-apps (apps/)
-  ├── external-secrets        ESO Helm chart + ClusterSecretStore (Infisical)
-  ├── tailscale-operator      Tailscale operator + ExternalSecret
-  └── workloads/whoami        Example workload
+bootstrap (kube/clusters/homelab)     Created by the first node
+  ├── platform (kube/platform)
+  │     ├── argocd, external-secrets, tailscale-operator, openclaw-operator   Helm charts
+  │     └── Multus, Calico token refresh, ClusterSecretStore                  Plain manifests
+  └── apps (kube/apps)
+        └── home-assistant, openclaw, unifi-hotspot-gateway, workloads (whoami)
 ```
 
 ## Cluster access
 
 The cluster API is not exposed publicly. Access is via Tailscale MagicDNS.
-ArgoCD UI is available after bootstrap at the node's Tailscale address.
+After bootstrap, the ArgoCD UI is at `https://argocd.<tailnet name>`, through
+the Tailscale operator's ingress.
 
 ## Running tests
 
@@ -193,5 +206,5 @@ cd provisioning
 make test
 ```
 
-21 tests covering secret delivery, cluster bootstrap role assignment,
+The tests cover secret delivery, cluster bootstrap role assignment,
 cloud-init rendering, and Tailscale auth key generation.
