@@ -113,6 +113,31 @@ autoinstall:
         content: |
           [Journal]
           SystemMaxUse=2G
+      - path: /etc/apt/apt.conf.d/52unattended-upgrades-local
+        owner: root:root
+        permissions: "0644"
+        content: |
+          // Ubuntu only allows security updates by default. These add to that list.
+          Unattended-Upgrade::Origins-Pattern {
+            "origin=Ubuntu,archive=${distro_codename}-updates";
+            "origin=Tailscale,codename=${distro_codename}";
+          };
+          // Reboot when an update needs it, at 3 or 4 am in Melbourne. Updates install from 06:00
+          // UTC, so the notification (notify-reboot.sh) comes about 10 hours before.
+          Unattended-Upgrade::Automatic-Reboot "true";
+          Unattended-Upgrade::Automatic-Reboot-Time "17:00";
+      - path: /etc/systemd/system/apt-daily-upgrade.service.d/notify-reboot.conf
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [Service]
+          ExecStartPost=-/usr/local/sbin/notify-reboot.sh
+{% set notify_reboot_script %}{% include "notify-reboot.sh" %}{% endset %}
+      - path: /usr/local/sbin/notify-reboot.sh
+        owner: root:root
+        permissions: "0755"
+        content: |
+          {{ notify_reboot_script | indent(10) }}
       - path: /usr/local/bin/bootstrap.sh
         owner: root:root
         permissions: "0700"

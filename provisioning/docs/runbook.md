@@ -182,6 +182,36 @@ sudo touch /var/snap/microk8s/current/var/lock/no-cert-reissue
 - **Removal:** once Ubuntu's HWE kernel is 7.1 or later, run the script again. It removes the
   extra driver so that the kernel's own one is used.
 
+## Automatic updates and reboots
+
+Nodes install Ubuntu's security and regular updates and Tailscale's packages daily, from 06:00 UTC
+(`/etc/apt/apt.conf.d/52unattended-upgrades-local`). If an update needs a reboot, the node reboots
+at 17:00 UTC, and `notify-reboot.sh` tells Home Assistant beforehand.
+
+- **See or cancel a scheduled reboot:** `cat /run/systemd/shutdown/scheduled`, `sudo shutdown -c`.
+  A cancelled reboot is scheduled again at the next day's update run.
+- **Logs:** `journalctl -u apt-daily-upgrade` on the node.
+
+The notification needs this automation in Home Assistant (Settings > Automations > Create > Edit in
+YAML). The webhook ID is no secret: `local_only` and the gateway keep it off the internet.
+
+```yaml
+alias: Node reboot notification
+triggers:
+  - trigger: webhook
+    webhook_id: node-reboot-scheduled
+    allowed_methods: [POST]
+    local_only: true
+actions:
+  - action: notify.mobile_app_potato
+    data:
+      title: "{{ trigger.json.host }} will reboot"
+      message: >-
+        At {{ trigger.json.at | timestamp_custom('%-I:%M %p on %A') }}, to finish installing
+        {{ trigger.json.packages or 'updates' }}.
+mode: queued
+```
+
 ## Calico
 
 MicroK8s installs Calico once and never upgrades it. The versions that this homelab runs are in
