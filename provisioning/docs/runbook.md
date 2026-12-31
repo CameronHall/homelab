@@ -40,15 +40,27 @@ WHERE node_id = '<node id>';
 sudo tail -f /var/log/bootstrap/bootstrap.log
 ```
 
-2. Confirm the payload landed:
+   `secret payload retrieved` means the payload arrived, `bootstrap secrets wiped` that the node
+   no longer needs it.
+
+2. Confirm the config landed (only if `BOOTSTRAP_CONFIG_JSON` is set):
 
 ```bash
-sudo ls -l /etc/bootstrap
-sudo stat /etc/bootstrap/secrets.env
 sudo stat /etc/bootstrap/config.json
 ```
 
-3. Confirm the database state:
+3. After `bootstrap complete` in the log, confirm the secrets are gone. This should list nothing:
+
+```bash
+sudo find /etc/bootstrap/secrets.env /var/lib/bootstrap/response.json /run/bootstrap/cluster.json 2>/dev/null
+```
+
+   Every node, first or joining, deletes these files once it has used them, and also whenever
+   `bootstrap.sh` exits early. A retry fetches the secrets again, which works until the
+   provisioning record expires (24 hours by default). `config.json` and the files from
+   `BOOTSTRAP_FILES_JSON` stay on the node, so don't put bootstrap-only secrets in them.
+
+4. Confirm the database state:
 
 ```sql
 SELECT node_id, state, approved, user_data_rendered_at, secrets_retrieved_at
@@ -60,6 +72,18 @@ Expected end state:
 - `approved = 1`
 - `state = secrets_delivered`
 - `secrets_retrieved_at` populated
+
+### Nodes provisioned before the wipe was added
+
+Older versions of `bootstrap.sh` left `secrets.env` on joining nodes and `response.json` on every
+node. Remove them by hand once on each node, after checking that its bootstrap is complete:
+
+```bash
+sudo test -f /var/lib/bootstrap/complete && sudo rm -f /etc/bootstrap/secrets.env /var/lib/bootstrap/response.json /run/bootstrap/cluster.json
+```
+
+Nothing in this repo reads these files after bootstrap. If you deliver a service of your own through
+`BOOTSTRAP_FILES_JSON`, check that it doesn't read `secrets.env`.
 
 ## Wi-Fi driver for the MediaTek MT7902
 

@@ -4,6 +4,8 @@ import io
 import logging
 from datetime import timedelta
 
+import pytest
+
 from shared.models import ProvisioningRecord, ProvisioningState
 from shared.util import JsonFormatter, SensitiveDataFilter, utc_now
 
@@ -152,6 +154,155 @@ def test_wifi_driver_script_is_embedded_unchanged_and_runs_before_the_final_rebo
 
     for content in (source, bootstrap):
         subprocess.run(["bash", "-n"], input=content, text=True, check=True)
+
+
+SECRET_VALUES = ("eso-client-secret", "app-secret", "join-token")
+
+# Replaces everything that would touch the machine. The secret handling itself runs for real.
+BOOTSTRAP_STUBS = r"""
+wait_for_network() { :; }
+upgrade_firmware() { :; }
+install_tailscale() { :; }
+join_tailnet() { :; }
+wait_for_tailscale() { :; }
+install_k8s() { :; }
+pin_node_ip() { :; }
+discover_api_endpoint() { echo 192.0.2.10; }
+install_argocd() { ls_secrets argocd; calls install_argocd; fail_at argocd; }
+install_wifi_driver() { ls_secrets wifi; calls install_wifi_driver; fail_at wifi; }
+chown() { :; }
+sleep() { :; }
+reboot() { calls reboot; }
+install() { cp "${@: -2:1}" "${@: -1}"; }
+microk8s() {
+  case "$*" in
+    *"create secret"*) calls "microk8s $*"; echo manifest ;;
+    *apply*) cat > /dev/null ;;
+    *) calls "microk8s $*" ;;
+  esac
+  case "$*" in join*) fail_at join ;; esac
+}
+curl() {
+  local output
+  while [ "$#" -gt 1 ]; do
+    if [ "$1" = "--output" ]; then output="$2"; fi
+    shift
+  done
+  calls "curl $1"
+  case "$1" in
+    */bootstrap-secrets) cp "${ROOT}/secrets-response.json" "${output}" ;;
+    */bootstrap-cluster) cp "${ROOT}/cluster-response.json" "${output}" ;;
+  esac
+  printf 200
+}
+calls() { printf '%s\n' "$*" >> "${ROOT}/calls"; }
+ls_secrets() {
+  for file in "${RESPONSE_FILE}" "${SECRETS_FILE}" "${BOOTSTRAP_JSON}"; do
+    if [ -e "${file}" ]; then calls "present at $1: ${file}"; fi
+  done
+}
+fail_at() { if [ "${FAIL_AT:-}" = "$1" ]; then exit 1; fi; }
+"""
+
+
+class _BootstrapNode:
+    """Runs the rendered bootstrap.sh with its paths moved into a temporary directory."""
+
+    def __init__(self, monkeypatch, root, role):
+        import json
+        import shutil
+
+        import yaml
+
+        assert shutil.which("jq"), "these tests need jq"
+
+        service = _make_cloudinit_service(monkeypatch)
+        doc = yaml.safe_load(service.render_user_data(_make_record()))
+        files = {entry["path"]: entry["content"] for entry in doc["autoinstall"]["user-data"]["write_files"]}
+        script = files["/usr/local/bin/bootstrap.sh"]
+        for directory in ("/var/log/bootstrap", "/var/lib/bootstrap", "/etc/bootstrap", "/run/bootstrap"):
+            assert f'"{directory}' in script
+            script = script.replace(directory, f"{root}{directory}")
+        body, call, rest = script.rpartition("\nmain\n")
+        assert call and not rest.strip()
+
+        self.root = root
+        self.script = f"ROOT='{root}'\n{body}\n{BOOTSTRAP_STUBS}\nmain\n"
+        env = {
+            "INFISICAL_CLIENT_ID": "eso-client-id",
+            "INFISICAL_CLIENT_SECRET": "eso-client-secret",
+            "APP_TOKEN": "app-secret",
+        }
+        response = {"env": env, "files": [], "config": {"mode": "test"}}
+        (root / "secrets-response.json").write_text(json.dumps(response))
+        join_command = "microk8s join 192.0.2.1:25000/join-token" if role == "join" else None
+        cluster = {"role": role, "cluster_name": "homelab", "join_command": join_command}
+        (root / "cluster-response.json").write_text(json.dumps(cluster))
+
+    def run(self, fail_at=""):
+        """Run once, like one start of bootstrap.service; return the exit code and what was called."""
+        import os
+        import subprocess
+
+        calls = self.root / "calls"
+        calls.write_text("")
+        result = subprocess.run(
+            ["bash"],
+            input=self.script,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "FAIL_AT": fail_at},
+        )
+        return result.returncode, calls.read_text()
+
+    def leftovers(self):
+        """Files under the node's own directories that still hold a secret."""
+        return [
+            str(path.relative_to(self.root))
+            for top in ("etc", "var", "run")
+            for path in (self.root / top).rglob("*")
+            if path.is_file() and any(secret in path.read_text() for secret in SECRET_VALUES)
+        ]
+
+
+@pytest.mark.parametrize("role", ["bootstrap", "join"])
+def test_bootstrap_leaves_no_secrets_on_the_node(monkeypatch, tmp_path, role):
+    node = _BootstrapNode(monkeypatch, tmp_path, role)
+
+    returncode, calls = node.run()
+
+    assert returncode == 0
+    assert "reboot" in calls
+    assert node.leftovers() == []
+    assert (tmp_path / "etc/bootstrap/config.json").exists()
+    # Each role got what it needed before the wipe.
+    assert ("clientSecret=eso-client-secret" in calls) == (role == "bootstrap")
+    assert ("install_argocd" in calls) == (role == "bootstrap")
+    assert ("microk8s join 192.0.2.1:25000/join-token" in calls) == (role == "join")
+    # The slow steps after seeding don't run with the secrets still on disk.
+    assert "present at" not in calls
+
+
+@pytest.mark.parametrize(
+    ("role", "fail_at"),
+    [("bootstrap", "argocd"), ("bootstrap", "wifi"), ("join", "join"), ("join", "wifi")],
+)
+def test_failed_bootstrap_wipes_secrets_and_a_retry_completes(monkeypatch, tmp_path, role, fail_at):
+    node = _BootstrapNode(monkeypatch, tmp_path, role)
+
+    returncode, _ = node.run(fail_at=fail_at)
+    assert returncode != 0
+    assert node.leftovers() == []
+    assert not (tmp_path / "var/lib/bootstrap/complete").exists()
+
+    returncode, calls = node.run()
+    assert returncode == 0
+    assert "/v1/bootstrap-secrets" in calls
+    # The role outlives the wiped cluster response, so the first node still seeds ESO and Argo CD.
+    assert ("clientSecret=eso-client-secret" in calls) == (role == "bootstrap")
+    assert ("install_argocd" in calls) == (role == "bootstrap")
+    assert node.leftovers() == []
+    assert (tmp_path / "var/lib/bootstrap/complete").exists()
 
 
 def test_logging_redacts_sensitive_fields():
