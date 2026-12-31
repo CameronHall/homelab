@@ -11,5 +11,11 @@
     "primary": {
       "type": "git-branch"
     }
+  },
+  "strategy_options": {
+    "checkpoint_remote": {
+      "provider": "github",
+      "repo": "cameronhall/homelab-checkpoints"
+    }
   }
 }
