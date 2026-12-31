@@ -394,8 +394,9 @@ autoinstall:
 
           seed_eso_credentials() {
             local client_id client_secret
-            client_id="$(grep '^INFISICAL_CLIENT_ID=' "${SECRETS_FILE}" | cut -d= -f2- | tr -d "'" | tr -d '"')"
-            client_secret="$(grep '^INFISICAL_CLIENT_SECRET=' "${SECRETS_FILE}" | cut -d= -f2- | tr -d "'" | tr -d '"')"
+            # Not grep: it fails when a key is missing, which would end the script here.
+            client_id="$(sed -n 's/^INFISICAL_CLIENT_ID=//p' "${SECRETS_FILE}" | tr -d "'" | tr -d '"')"
+            client_secret="$(sed -n 's/^INFISICAL_CLIENT_SECRET=//p' "${SECRETS_FILE}" | tr -d "'" | tr -d '"')"
 
             if [ -z "${client_id}" ] || [ -z "${client_secret}" ]; then
               log "INFISICAL_CLIENT_ID or INFISICAL_CLIENT_SECRET not present in secrets payload; skipping ESO credential seeding"

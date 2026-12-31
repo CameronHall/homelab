@@ -208,7 +208,7 @@ fail_at() { if [ "${FAIL_AT:-}" = "$1" ]; then exit 1; fi; }
 class _BootstrapNode:
     """Runs the rendered bootstrap.sh with its paths moved into a temporary directory."""
 
-    def __init__(self, monkeypatch, root, role):
+    def __init__(self, monkeypatch, root, role, infisical=True):
         import json
         import shutil
 
@@ -228,11 +228,9 @@ class _BootstrapNode:
 
         self.root = root
         self.script = f"ROOT='{root}'\n{body}\n{BOOTSTRAP_STUBS}\nmain\n"
-        env = {
-            "INFISICAL_CLIENT_ID": "eso-client-id",
-            "INFISICAL_CLIENT_SECRET": "eso-client-secret",
-            "APP_TOKEN": "app-secret",
-        }
+        env = {"APP_TOKEN": "app-secret"}
+        if infisical:
+            env |= {"INFISICAL_CLIENT_ID": "eso-client-id", "INFISICAL_CLIENT_SECRET": "eso-client-secret"}
         response = {"env": env, "files": [], "config": {"mode": "test"}}
         (root / "secrets-response.json").write_text(json.dumps(response))
         join_command = "microk8s join 192.0.2.1:25000/join-token" if role == "join" else None
@@ -303,6 +301,18 @@ def test_failed_bootstrap_wipes_secrets_and_a_retry_completes(monkeypatch, tmp_p
     assert ("install_argocd" in calls) == (role == "bootstrap")
     assert node.leftovers() == []
     assert (tmp_path / "var/lib/bootstrap/complete").exists()
+
+
+def test_first_node_skips_eso_seeding_without_infisical_credentials(monkeypatch, tmp_path):
+    node = _BootstrapNode(monkeypatch, tmp_path, "bootstrap", infisical=False)
+
+    returncode, calls = node.run()
+
+    assert returncode == 0
+    assert "create secret" not in calls
+    assert "install_argocd" in calls
+    assert "skipping ESO credential seeding" in (tmp_path / "var/log/bootstrap/bootstrap.log").read_text()
+    assert node.leftovers() == []
 
 
 def test_logging_redacts_sensitive_fields():
