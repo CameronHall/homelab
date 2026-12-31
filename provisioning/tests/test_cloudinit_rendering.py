@@ -131,6 +131,69 @@ def test_bootstrap_script_survives_yaml_block_scalar_parsing(monkeypatch):
     assert "install_argocd" in bootstrap_sh.split("main()")[1] or "install_argocd" in bootstrap_sh
 
 
+def test_unattended_upgrades_include_regular_and_tailscale_updates(monkeypatch):
+    import yaml
+
+    service = _make_cloudinit_service(monkeypatch)
+    doc = yaml.safe_load(service.render_user_data(_make_record()))
+    files = {entry["path"]: entry for entry in doc["autoinstall"]["user-data"]["write_files"]}
+
+    # Must sort after the package's own 50unattended-upgrades.
+    config = files["/etc/apt/apt.conf.d/52unattended-upgrades-local"]["content"]
+    assert '"origin=Ubuntu,archive=${distro_codename}-updates";' in config
+    assert '"origin=Tailscale,codename=${distro_codename}";' in config
+    assert 'Unattended-Upgrade::Automatic-Reboot "true";' in config
+
+    source = (service.settings.templates_dir / "notify-reboot.sh").read_text()
+    assert files["/usr/local/sbin/notify-reboot.sh"]["content"] == source
+    assert files["/usr/local/sbin/notify-reboot.sh"]["permissions"] == "0755"
+    dropin = files["/etc/systemd/system/apt-daily-upgrade.service.d/notify-reboot.conf"]["content"]
+    assert "ExecStartPost=-/usr/local/sbin/notify-reboot.sh" in dropin
+
+
+@pytest.mark.parametrize(
+    "scheduled", [None, "USEC=1798736400000000\nMODE=poweroff\n", "USEC=1798736400000000\nMODE=reboot\n"]
+)
+def test_notify_reboot_only_reports_a_scheduled_reboot(monkeypatch, tmp_path, scheduled):
+    import json
+    import os
+    import subprocess
+
+    service = _make_cloudinit_service(monkeypatch)
+    source = (service.settings.templates_dir / "notify-reboot.sh").read_text()
+    if scheduled:
+        (tmp_path / "scheduled").write_text(scheduled)
+    (tmp_path / "packages").write_text("linux-base\nlinux-image\nlinux-base\n")
+    stubs = """
+microk8s() { echo 192.0.2.5; }
+hostname() { echo node-01; }
+date() { echo then; }
+curl() { cat > "${ROOT}/body"; echo "${@: -1}" > "${ROOT}/url"; }
+"""
+    subprocess.run(
+        ["bash"],
+        input=stubs + source,
+        text=True,
+        check=True,
+        env={
+            **os.environ,
+            "ROOT": str(tmp_path),
+            "SCHEDULED": str(tmp_path / "scheduled"),
+            "PACKAGES": str(tmp_path / "packages"),
+        },
+    )
+
+    if not scheduled or "MODE=reboot" not in scheduled:
+        assert not (tmp_path / "body").exists()
+        return
+    assert json.loads((tmp_path / "body").read_text()) == {
+        "host": "node-01",
+        "at": 1798736400,
+        "packages": "linux-base linux-image",
+    }
+    assert (tmp_path / "url").read_text().strip() == "http://192.0.2.5/api/webhook/node-reboot-scheduled"
+
+
 def test_wifi_driver_script_is_embedded_unchanged_and_runs_before_the_final_reboot(monkeypatch):
     import subprocess
 
