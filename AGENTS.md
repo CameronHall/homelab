@@ -45,3 +45,16 @@ Run these from `provisioning/`. Python is managed with `uv`.
 
 - Approving a node by updating SQLite directly (see `docs/local-testing.md`) is only for local
   development. Never do it to a real node's record: approve real nodes in the Tailscale admin console.
+
+<!-- entire-agent:begin -->
+Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
+@.entire/agent-guide.md
+<!-- entire-agent:end -->
+<!-- entire-brain-remember:begin -->
+When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
+Skip known facts, routine checks, temporary failures, and inconclusive measurements.
+Use entire brain remember "<lesson and reason>" --path project.development.lesson --json
+Choose a specific three-part path when possible, for example constraints.testing.fixtures.
+<!-- entire-brain-remember:end -->

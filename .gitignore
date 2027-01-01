@@ -12,3 +12,4 @@ provisioning/.pytest_cache
 provisioning/*.log
 *.pyc
 __pycache__
+.omx
