@@ -100,6 +100,14 @@ data:
         proxy_pass http://home_assistant;
       }
 
+      # Where a browser returns to after signing in to a service that Home Assistant links to, such as
+      # SmartHQ, also by way of my.home-assistant.io/redirect/oauth. It carries no token: Home
+      # Assistant checks the signed state instead.
+      location = /auth/external/callback {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://home_assistant;
+      }
+
       location = /healthz {
         access_log off;
         return 200;
@@ -122,7 +130,7 @@ spec:
         app: home-assistant-gateway
       annotations:
         # Restart on config changes. Bump by hand when editing the ConfigMap.
-        home-assistant.homelab/gateway-config: "1"
+        home-assistant.homelab/gateway-config: "2"
     spec:
       automountServiceAccountToken: false
       securityContext:
